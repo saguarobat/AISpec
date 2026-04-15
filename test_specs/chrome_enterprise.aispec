@@ -1,0 +1,737 @@
+# Google Chrome Enterprise — AISpec Reference Implementation
+# This file demonstrates the complete AISpec v0.3 lifecycle for a widely-known application.
+# All registry keys, file paths, and detection methods reflect the real Chrome Enterprise deployment.
+#
+# Lifecycle phases: install, repair, upgrade, uninstall
+# Platforms: windows, macos, linux
+# Author: AISpec Reference Library
+
+## IDENTITY
+
+NAME: Google Chrome
+VERSION: 124.0.6367.82
+SPEC_VERSION: 0.3
+DESCRIPTION: Google Chrome browser — enterprise deployment, all platforms
+AUTHOR: AISpec Reference Library
+AUTHOR_EMAIL: security@aispec.org
+HOMEPAGE: https://chromeenterprise.google
+PLATFORMS: windows, macos, linux
+PRODUCT_CODE: {8A69D345-D564-463C-AFF1-A69D9E530F96}
+UPGRADE_CODE: {4DC8B4CA-1BDA-483E-B5FA-D3C12E15B62D}
+LIFECYCLE_PHASES: install, repair, upgrade, uninstall
+MIN_CONFORMANCE: Standard
+DEPLOY_MODE: interactive
+SPEC_HASH: sha256:PLACEHOLDER_REPLACE_WITH_ACTUAL_HASH_BEFORE_SIGNING
+
+AI_CAPABILITIES_REQUIRED:
+  - file_system_write
+  - privilege_escalation
+  - network_access
+  - process_execution
+  - registry_write         // windows only
+  - service_management
+  - binary_hash_verify
+  - code_signature_verify
+
+---
+
+## SECURITY
+
+SPEC_SIGNING_KEY: PLACEHOLDER_SIGNING_KEY
+SPEC_SIGNING_AUTHORITY: AISpec Reference Library
+DOWNLOAD_POLICY: all-downloads-verified
+ALLOWED_PRIVILEGE_ESCALATION: UAC, sudo
+
+PRIVILEGE_SUMMARY:
+  - Steps requiring admin: Install (all platforms)
+  - Steps requiring user: none
+  - Default privilege: admin
+
+---
+
+## NETWORK
+
+https://dl.google.com: Chrome installer download (enterprise MSI, macOS pkg, Linux deb/rpm)
+https://chromeenterprise.google: Enterprise policy documentation reference
+https://dl-ssl.google.com: Google update service (post-install auto-update)
+https://update.googleapis.com: Chrome update check endpoint
+https://clients2.google.com: Omaha update protocol endpoint
+
+---
+
+## VARIABLES
+
+VARIABLE INSTALL_DIR
+  PROMPT: "Installation directory (leave blank for default)"
+  DEFAULT [windows]: C:\Program Files\Google\Chrome\Application
+  DEFAULT [macos]: /Applications/Google Chrome.app
+  DEFAULT [linux]: /usr/bin/google-chrome
+  SILENT_VAR: INSTALL_DIR=C:\Program Files\Google\Chrome\Application
+
+VARIABLE DISABLE_AUTOUPDATE
+  PROMPT: "Disable Chrome auto-update? (enterprise managed environments only)"
+  DEFAULT: false
+  SILENT_VAR: DISABLE_AUTOUPDATE=false
+
+---
+
+## DETECT
+
+// Primary detection — is this exact version installed?
+DETECT_CURRENT [windows]:
+  METHOD: registry
+  KEY: HKLM:\SOFTWARE\Google\Chrome\BLBeacon
+  VALUE: version
+  EXPECTED: 124.0.6367.82
+
+DETECT_CURRENT [macos]:
+  METHOD: command
+  COMMAND: /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --version 2>/dev/null
+  EXPECTED: output contains "124.0.6367.82"
+
+DETECT_CURRENT [linux]:
+  METHOD: command
+  COMMAND: google-chrome --version 2>/dev/null
+  EXPECTED: output contains "124.0.6367.82"
+
+// Family detection — is any version of Chrome installed?
+DETECT_FAMILY [windows]:
+  METHOD: registry
+  KEY: HKLM:\SOFTWARE\Google\Chrome\BLBeacon
+  VALUE: version
+  VERSION_VALUE: version
+  // AI reads version string, compares semver to determine OLDER/NEWER/CURRENT
+
+DETECT_FAMILY [macos]:
+  METHOD: command
+  COMMAND: /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --version 2>/dev/null
+  VERSION_REGEX: "Google Chrome ([0-9.]+)"
+
+DETECT_FAMILY [linux]:
+  METHOD: command
+  COMMAND: google-chrome --version 2>/dev/null
+  VERSION_REGEX: "Google Chrome ([0-9.]+)"
+
+// Damage detection — run only when DETECT_CURRENT passes, to check for corruption
+DETECT_DAMAGE [windows]:
+  CHECK: file exists at C:\Program Files\Google\Chrome\Application\chrome.exe
+  CHECK: (Get-Service GoogleChromeElevationService -ErrorAction SilentlyContinue) -ne $null
+
+DETECT_DAMAGE [macos]:
+  CHECK: file exists at /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+  CHECK: codesign --verify "/Applications/Google Chrome.app" 2>/dev/null
+
+DETECT_DAMAGE [linux]:
+  CHECK: which google-chrome
+  CHECK: google-chrome --version
+
+---
+
+## PREREQUISITES
+
+REQUIRE: Windows 10 or later [windows]
+  CHECK [windows]: (Get-WmiObject Win32_OperatingSystem).Version
+  EXPECT: version 10.0 or higher
+  ON_MISSING: ABORT — Chrome 124 requires Windows 10 or later
+
+REQUIRE: macOS 10.15 or later [macos]
+  CHECK [macos]: sw_vers -productVersion
+  EXPECT: version 10.15 or higher
+  ON_MISSING: ABORT — Chrome 124 requires macOS Catalina (10.15) or later
+
+REQUIRE: 500 MB free disk space
+  CHECK [windows]: (Get-PSDrive C).Free
+  EXPECT: at least 524288000 bytes (500 MB)
+  ON_MISSING: ABORT — insufficient disk space
+
+---
+
+## FEATURES
+
+FEATURE: Chrome Browser
+  DESCRIPTION: Google Chrome browser (required)
+  REQUIRED: true
+  DEFAULT: selected
+  DISK_SPACE [windows]: 380 MB
+  DISK_SPACE [macos]: 310 MB
+  DISK_SPACE [linux]: 180 MB
+
+FEATURE: Chrome Update Service
+  DESCRIPTION: Google Update service for automatic browser updates
+  DEFAULT: selected
+  DISK_SPACE: 5 MB
+  // Deselect in fully managed environments where updates are controlled via policy
+
+FEATURE: Desktop Shortcut
+  DESCRIPTION: Desktop shortcut for Google Chrome
+  DEFAULT: selected
+  DISK_SPACE: 0 MB
+
+---
+
+## INSTALL
+
+PROCESS_CHECK [windows]: chrome.exe
+  ON_RUNNING: PROMPT "Google Chrome is currently running. Please close it before installing."
+  FORCE_QUIT: false
+
+// ─── Windows ──────────────────────────────────────────────────────────────────
+
+TRANSACTION: Install Chrome (Windows)
+
+  STEP 1: Download Chrome Enterprise MSI [windows]
+    PRIVILEGE: user
+    ACTION:
+      DOWNLOAD: https://dl.google.com/chrome/install/googlechromestandaloneenterprise64.msi
+      DEST: {{TEMPDIR}}\googlechrome_enterprise.msi
+      HASH: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+      SIGNATURE: Authenticode, subject="Google LLC", thumbprint=PLACEHOLDER
+    VERIFY: file exists at {{TEMPDIR}}\googlechrome_enterprise.msi AND size > 100000000
+    RECOVER: Delete {{TEMPDIR}}\googlechrome_enterprise.msi and retry. Check network connectivity and proxy settings. Verify https://dl.google.com is reachable.
+    ROLLBACK_ACTION: Remove-Item "{{TEMPDIR}}\googlechrome_enterprise.msi" -ErrorAction SilentlyContinue
+    LOG: "Downloaded Chrome Enterprise MSI installer"
+
+  STEP 2: Run Chrome MSI installer silently [windows]
+    PRIVILEGE: admin
+    ACTION: msiexec.exe /i "{{TEMPDIR}}\googlechrome_enterprise.msi" /quiet /norestart REBOOT=ReallySuppress
+    VERIFY: Test-Path "C:\Program Files\Google\Chrome\Application\chrome.exe"
+    RECOVER: Check Windows Event Log (Application) for MSI error 1603, 1618, or 1619. Ensure no other MSI install is running (error 1618 = another install in progress — wait and retry).
+    ROLLBACK_ACTION: msiexec.exe /x "{{TEMPDIR}}\googlechrome_enterprise.msi" /quiet /norestart
+    LOG: "Installed Google Chrome via MSI"
+
+  STEP 3: Verify version in registry [windows]
+    PRIVILEGE: user
+    ACTION:
+      REGISTRY: HKLM:\SOFTWARE\Google\Chrome\BLBeacon
+      OPERATION: read-value
+      VALUE_NAME: version
+    VERIFY: value equals "124.0.6367.82"
+    RECOVER: Registry entry may take 30 seconds to appear after MSI install. Wait and re-verify.
+    LOG: "Verified Chrome version in registry"
+
+  STEP 4: Create desktop shortcut [windows]
+    IF_FEATURE: Desktop Shortcut
+    PRIVILEGE: user
+    ACTION:
+      SHORTCUT: Google Chrome
+      OPERATION: create
+      TARGET: "C:\Program Files\Google\Chrome\Application\chrome.exe"
+      ICON: "C:\Program Files\Google\Chrome\Application\chrome.exe,0"
+      LOCATIONS [windows]: desktop, start_menu
+    VERIFY: file exists at {{ENV:PUBLIC}}\Desktop\Google Chrome.lnk
+    ROLLBACK_ACTION:
+      SHORTCUT: Google Chrome
+      OPERATION: remove
+      LOCATIONS: desktop, start_menu
+    LOG: "Created Chrome desktop and Start Menu shortcuts"
+
+  STEP 5: Configure Google Update service [windows]
+    IF_FEATURE: Chrome Update Service
+    PRIVILEGE: admin
+    ACTION:
+      SERVICE: gupdate
+      OPERATION: start
+    VERIFY: (Get-Service gupdate).Status -eq "Running"
+    RECOVER: Run `sc.exe start gupdate` manually. If service is missing, re-run the MSI installer which registers it.
+    LOG: "Started Google Update service"
+
+  STEP 6: Disable auto-update (if enterprise managed) [windows]
+    IF: {{DISABLE_AUTOUPDATE}} == "true"
+    PRIVILEGE: admin
+    ACTION:
+      REGISTRY: HKLM:\SOFTWARE\Policies\Google\Update
+      OPERATION: set-value
+      VALUE_NAME: AutoUpdateCheckPeriodMinutes
+      VALUE_TYPE: DWord
+      VALUE_DATA: 0
+    VERIFY:
+      REGISTRY: HKLM:\SOFTWARE\Policies\Google\Update
+      OPERATION: read-value
+      VALUE_NAME: AutoUpdateCheckPeriodMinutes
+      EXPECTED: 0
+    ROLLBACK_ACTION:
+      REGISTRY: HKLM:\SOFTWARE\Policies\Google\Update
+      OPERATION: delete-value
+      VALUE_NAME: AutoUpdateCheckPeriodMinutes
+    LOG: "Disabled Chrome auto-update via policy registry key"
+
+  STEP 7: Clean up installer [windows]
+    PRIVILEGE: user
+    ACTION: Remove-Item "{{TEMPDIR}}\googlechrome_enterprise.msi" -Force -ErrorAction SilentlyContinue
+    LOG: "Cleaned up installer temp file"
+
+END_TRANSACTION
+
+// ─── macOS ────────────────────────────────────────────────────────────────────
+
+TRANSACTION: Install Chrome (macOS)
+
+  STEP 1: Download Chrome package [macos]
+    PRIVILEGE: user
+    ACTION:
+      DOWNLOAD: https://dl.google.com/chrome/mac/universal/stable/googlechrome.dmg
+      DEST: {{TEMPDIR}}/googlechrome.dmg
+      HASH: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+      SIGNATURE: Apple notarization, developer-id="Google LLC (EQHXZ8M8AV)"
+    VERIFY: file exists at {{TEMPDIR}}/googlechrome.dmg AND size > 200000000
+    RECOVER: Delete {{TEMPDIR}}/googlechrome.dmg and retry. Verify https://dl.google.com is reachable.
+    ROLLBACK_ACTION: rm -f "{{TEMPDIR}}/googlechrome.dmg"
+    LOG: "Downloaded Chrome DMG"
+
+  STEP 2: Mount DMG and copy to Applications [macos]
+    PRIVILEGE: admin
+    ACTION:
+      RUN: hdiutil attach "{{TEMPDIR}}/googlechrome.dmg" -mountpoint /Volumes/Chrome -quiet
+      RUN: cp -R "/Volumes/Chrome/Google Chrome.app" /Applications/
+      RUN: hdiutil detach /Volumes/Chrome -quiet
+    VERIFY: test -f "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    RECOVER: If DMG mount fails, try `hdiutil attach` without -quiet to see error. If copy fails, check /Applications permissions.
+    ROLLBACK_ACTION: rm -rf "/Applications/Google Chrome.app" && hdiutil detach /Volumes/Chrome -quiet 2>/dev/null
+    LOG: "Installed Google Chrome.app to /Applications"
+
+  STEP 3: Verify code signature [macos]
+    PRIVILEGE: user
+    ACTION: codesign --verify --deep --strict "/Applications/Google Chrome.app"
+    VERIFY: exit code 0
+    RECOVER: If signature verification fails, the downloaded DMG may be corrupt or tampered. Delete and re-download.
+    LOG: "Verified Chrome application code signature"
+
+  STEP 4: Create Dock shortcut [macos]
+    IF_FEATURE: Desktop Shortcut
+    PRIVILEGE: user
+    ACTION:
+      SHORTCUT: Google Chrome
+      OPERATION: create
+      TARGET: /Applications/Google Chrome.app
+      LOCATIONS [macos]: dock
+    LOG: "Added Chrome to macOS Dock"
+
+  STEP 5: Clean up DMG [macos]
+    PRIVILEGE: user
+    ACTION: rm -f "{{TEMPDIR}}/googlechrome.dmg"
+    LOG: "Cleaned up Chrome DMG"
+
+END_TRANSACTION
+
+// ─── Linux (Debian/Ubuntu) ────────────────────────────────────────────────────
+
+TRANSACTION: Install Chrome (Linux/Debian)
+
+  STEP 1: Download Chrome DEB package [linux]
+    PRIVILEGE: user
+    ACTION:
+      DOWNLOAD: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+      DEST: {{TEMPDIR}}/google-chrome-stable_current_amd64.deb
+      HASH: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+    VERIFY: file exists at {{TEMPDIR}}/google-chrome-stable_current_amd64.deb AND size > 80000000
+    RECOVER: Check apt proxy settings. Alternatively download via `wget` with verbose output.
+    ROLLBACK_ACTION: rm -f "{{TEMPDIR}}/google-chrome-stable_current_amd64.deb"
+    LOG: "Downloaded Chrome DEB package"
+
+  STEP 2: Install DEB package [linux]
+    PRIVILEGE: root
+    ACTION: apt-get install -y "{{TEMPDIR}}/google-chrome-stable_current_amd64.deb"
+    VERIFY: which google-chrome && google-chrome --version | grep "124.0.6367.82"
+    RECOVER: If dependency errors occur, run `apt-get install -f` first to resolve deps, then retry. On RPM-based distros, use the RPM download URL instead.
+    ROLLBACK_ACTION: apt-get remove -y google-chrome-stable
+    LOG: "Installed google-chrome-stable via dpkg/apt"
+
+  STEP 3: Add Google signing key and repo (for future updates) [linux]
+    IF_FEATURE: Chrome Update Service
+    PRIVILEGE: root
+    ACTION:
+      RUN: curl -fsSL https://dl-ssl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg
+      RUN: echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list
+      RUN: apt-get update
+    VERIFY: file exists at /usr/share/keyrings/google-chrome.gpg AND file exists at /etc/apt/sources.list.d/google-chrome.list
+    ROLLBACK_ACTION: rm -f /usr/share/keyrings/google-chrome.gpg /etc/apt/sources.list.d/google-chrome.list
+    LOG: "Configured Google Chrome apt repository for future updates"
+
+  STEP 4: Clean up DEB package [linux]
+    PRIVILEGE: user
+    ACTION: rm -f "{{TEMPDIR}}/google-chrome-stable_current_amd64.deb"
+    LOG: "Cleaned up Chrome DEB package"
+
+END_TRANSACTION
+
+---
+
+## CONFIGURE
+
+CONFIG: Default browser (optional)
+  LOCATION: System Settings → Default Apps → Web Browser
+  FIELD browser: Google Chrome
+  // AI presents this as an optional step — user may decline
+
+CONFIG: First-run enterprise policy [windows]
+  IF: {{DISABLE_AUTOUPDATE}} == "true"
+  LOCATION: HKLM:\SOFTWARE\Policies\Google\Chrome
+  FIELD: already applied via registry step
+
+---
+
+## REPAIR
+
+PROCESS_CHECK [windows]: chrome.exe
+  ON_RUNNING: PROMPT "Chrome must be closed to repair it."
+  FORCE_QUIT: false
+
+CHECK R1: Chrome binary exists and is correct version [windows]
+  ACTION: (Test-Path "C:\Program Files\Google\Chrome\Application\chrome.exe") -and ((& "C:\Program Files\Google\Chrome\Application\chrome.exe" --version) -match "124.0.6367.82")
+  ON_FAIL: RESTORE R1
+
+CHECK R1: Chrome app exists and is signed [macos]
+  ACTION: test -f "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" && codesign --verify "/Applications/Google Chrome.app" 2>/dev/null
+  ON_FAIL: RESTORE R1
+
+CHECK R2: Google Update service registered [windows]
+  ACTION: Get-Service gupdate -ErrorAction SilentlyContinue
+  ON_FAIL: RESTORE R2
+
+CHECK R3: Desktop shortcut exists [windows]
+  ACTION: Test-Path "{{ENV:PUBLIC}}\Desktop\Google Chrome.lnk"
+  ON_FAIL: RESTORE R3
+
+RESTORE R1: Re-download and reinstall Chrome [windows]
+  PRIVILEGE: admin
+  ACTION:
+    DOWNLOAD: https://dl.google.com/chrome/install/googlechromestandaloneenterprise64.msi
+    DEST: {{TEMPDIR}}\googlechrome_enterprise.msi
+    HASH: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+    SIGNATURE: Authenticode, subject="Google LLC"
+    RUN: msiexec.exe /i "{{TEMPDIR}}\googlechrome_enterprise.msi" /quiet /norestart REINSTALL=ALL REINSTALLMODE=vomus
+  VERIFY: Test-Path "C:\Program Files\Google\Chrome\Application\chrome.exe"
+  LOG: "Repaired: reinstalled Chrome binary"
+
+RESTORE R1: Re-copy Chrome app [macos]
+  PRIVILEGE: admin
+  ACTION:
+    DOWNLOAD: https://dl.google.com/chrome/mac/universal/stable/googlechrome.dmg
+    DEST: {{TEMPDIR}}/googlechrome.dmg
+    HASH: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+    SIGNATURE: Apple notarization, developer-id="Google LLC (EQHXZ8M8AV)"
+    RUN: hdiutil attach "{{TEMPDIR}}/googlechrome.dmg" -mountpoint /Volumes/Chrome -quiet
+    RUN: rm -rf "/Applications/Google Chrome.app"
+    RUN: cp -R "/Volumes/Chrome/Google Chrome.app" /Applications/
+    RUN: hdiutil detach /Volumes/Chrome -quiet
+  VERIFY: codesign --verify "/Applications/Google Chrome.app"
+  LOG: "Repaired: reinstalled Chrome.app"
+
+RESTORE R2: Re-register Google Update service [windows]
+  PRIVILEGE: admin
+  ACTION:
+    DOWNLOAD: https://dl.google.com/chrome/install/googlechromestandaloneenterprise64.msi
+    DEST: {{TEMPDIR}}\googlechrome_enterprise.msi
+    HASH: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+    SIGNATURE: Authenticode, subject="Google LLC"
+    RUN: msiexec.exe /i "{{TEMPDIR}}\googlechrome_enterprise.msi" /quiet /norestart REINSTALL=ALL REINSTALLMODE=vomus
+  VERIFY: Get-Service gupdate
+  LOG: "Repaired: re-registered Google Update service via MSI repair"
+
+RESTORE R3: Recreate desktop shortcut [windows]
+  PRIVILEGE: user
+  ACTION:
+    SHORTCUT: Google Chrome
+    OPERATION: create
+    TARGET: "C:\Program Files\Google\Chrome\Application\chrome.exe"
+    ICON: "C:\Program Files\Google\Chrome\Application\chrome.exe,0"
+    LOCATIONS [windows]: desktop, start_menu
+  LOG: "Repaired: recreated Chrome shortcuts"
+
+---
+
+## UPGRADE
+
+FROM_VERSION: any
+
+PROCESS_CHECK [windows]: chrome.exe
+  ON_RUNNING: PROMPT "Chrome must be closed to upgrade. Save your work and close all Chrome windows."
+  FORCE_QUIT: false
+
+STEP UP1: Back up user profile (optional) [windows]
+  PRIVILEGE: user
+  PROMPT: "Back up Chrome profile before upgrading? Recommended for major version upgrades."
+  IF_CONFIRMED:
+    ACTION: Copy-Item "{{ENV:LOCALAPPDATA}}\Google\Chrome\User Data\Default" "{{ENV:LOCALAPPDATA}}\Google\Chrome\User Data\Default.backup.{{DETECTED_VERSION}}" -Recurse
+  LOG: "Backed up Chrome user profile (pre-upgrade from {{DETECTED_VERSION}})"
+
+STEP UP2: Download new version MSI [windows]
+  PRIVILEGE: user
+  ACTION:
+    DOWNLOAD: https://dl.google.com/chrome/install/googlechromestandaloneenterprise64.msi
+    DEST: {{TEMPDIR}}\googlechrome_enterprise.msi
+    HASH: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+    SIGNATURE: Authenticode, subject="Google LLC"
+  VERIFY: file exists at {{TEMPDIR}}\googlechrome_enterprise.msi
+  LOG: "Downloaded Chrome 124 upgrade installer"
+
+STEP UP3: Run upgrade installer [windows]
+  PRIVILEGE: admin
+  ACTION: msiexec.exe /i "{{TEMPDIR}}\googlechrome_enterprise.msi" /quiet /norestart
+  VERIFY: (& "C:\Program Files\Google\Chrome\Application\chrome.exe" --version) -match "124.0.6367.82"
+  RECOVER: If upgrade fails, {{DETECTED_VERSION}} should still be present. Run `msiexec /x` on the new MSI, verify old version still works.
+  LOG: "Upgraded Chrome from {{DETECTED_VERSION}} to 124.0.6367.82"
+
+// Version-specific migration — only needed when upgrading from Chrome 100 or earlier
+FROM_VERSION: 100.x-109.x
+  STEP UP4: Clear legacy Extension Activity Log (deprecated in Chrome 110) [windows]
+    PRIVILEGE: user
+    ACTION: Remove-Item "{{ENV:LOCALAPPDATA}}\Google\Chrome\User Data\Default\Extension Activity" -Recurse -ErrorAction SilentlyContinue
+    LOG: "Removed deprecated Extension Activity log (legacy pre-110 artifact)"
+
+STEP UP5: Clean up installer [windows]
+  PRIVILEGE: user
+  ACTION: Remove-Item "{{TEMPDIR}}\googlechrome_enterprise.msi" -Force -ErrorAction SilentlyContinue
+  LOG: "Cleaned up upgrade installer"
+
+---
+
+## UNINSTALL
+
+PROCESS_CHECK [windows]: chrome.exe
+  ON_RUNNING: PROMPT "Chrome must be closed before uninstalling."
+  FORCE_QUIT: false
+
+PROCESS_CHECK [windows]: GoogleCrashHandler.exe
+  ON_RUNNING: WARN "Chrome crash handler is running and will be terminated."
+
+STEP U1: Stop Google Update services [windows]
+  PRIVILEGE: admin
+  ACTION:
+    SERVICE: gupdate
+    OPERATION: stop
+  LOG: "Stopped gupdate service"
+
+STEP U2: Uninstall Chrome via MSI [windows]
+  PRIVILEGE: admin
+  ACTION: msiexec.exe /x {8A69D345-D564-463C-AFF1-A69D9E530F96} /quiet /norestart
+  VERIFY: -not (Test-Path "C:\Program Files\Google\Chrome\Application\chrome.exe")
+  RECOVER: If product code uninstall fails, try `wmic product where name="Google Chrome" call uninstall`. If that fails, manually delete C:\Program Files\Google\Chrome.
+  LOG: "Uninstalled Google Chrome via MSI product code"
+
+STEP U3: Remove Google Update services [windows]
+  PRIVILEGE: admin
+  ACTION:
+    SERVICE: gupdate
+    OPERATION: delete
+  LOG: "Removed gupdate service"
+
+STEP U4: Remove registry entries [windows]
+  PRIVILEGE: admin
+  ACTION:
+    REGISTRY: HKLM:\SOFTWARE\Google\Chrome
+    OPERATION: delete-key
+    RECURSIVE: true
+  LOG: "Removed HKLM Chrome registry entries"
+
+STEP U5: Remove shortcuts [windows]
+  PRIVILEGE: user
+  ACTION:
+    SHORTCUT: Google Chrome
+    OPERATION: remove
+    LOCATIONS: desktop, start_menu
+  LOG: "Removed Chrome shortcuts"
+
+STEP U6: Remove Chrome.app [macos]
+  PRIVILEGE: admin
+  ACTION: rm -rf "/Applications/Google Chrome.app"
+  VERIFY: -not (test -d "/Applications/Google Chrome.app")
+  RECOVER: If deletion fails, check if Chrome is running: `pgrep "Google Chrome"`. Kill if found, then retry.
+  LOG: "Removed Google Chrome.app"
+
+STEP U7: Remove Google Update plist [macos]
+  PRIVILEGE: admin
+  ACTION:
+    RUN: launchctl unload /Library/LaunchAgents/com.google.keystone.agent.plist 2>/dev/null
+    RUN: launchctl unload /Library/LaunchDaemons/com.google.keystone.daemon.plist 2>/dev/null
+    RUN: rm -rf /Library/Google/GoogleSoftwareUpdate
+  LOG: "Removed Google Keystone update agent"
+
+STEP U8: Remove apt repository and package [linux]
+  PRIVILEGE: root
+  ACTION:
+    RUN: apt-get remove -y google-chrome-stable
+    RUN: rm -f /usr/share/keyrings/google-chrome.gpg /etc/apt/sources.list.d/google-chrome.list
+    RUN: apt-get autoremove -y
+  VERIFY: not (which google-chrome)
+  LOG: "Removed google-chrome-stable package and apt repository"
+
+STEP U9: Remove user data (optional, all platforms)
+  PRIVILEGE: user
+  PROMPT: "Remove all Chrome user data (bookmarks, history, passwords, extensions)? This cannot be undone."
+  IF_CONFIRMED:
+    ACTION [windows]: Remove-Item "{{ENV:LOCALAPPDATA}}\Google\Chrome" -Recurse -Force -ErrorAction SilentlyContinue
+    ACTION [macos]: rm -rf "{{ENV:HOME}}/Library/Application Support/Google/Chrome"
+    ACTION [linux]: rm -rf "{{ENV:HOME}}/.config/google-chrome"
+  IF_SILENT: skip
+  LOG: "Removed Chrome user profile data"
+
+---
+
+## VALIDATE
+
+CHECK: Chrome binary is correct version [windows]
+  ACTION: & "C:\Program Files\Google\Chrome\Application\chrome.exe" --version
+  EXPECT: output contains "124.0.6367.82"
+  ON_FAIL: ABORT — wrong version installed
+
+CHECK: Chrome launches without error [macos]
+  ACTION: open -a "Google Chrome" --args --version
+  EXPECT: exit code 0
+  ON_FAIL: WARN — Chrome may not launch correctly
+
+CHECK: No known critical CVEs in this version
+  ACTION: Verify Chrome 124.0.6367.82 against NVD CVE database
+  EXPECT: no critical (CVSS 9.0+) CVEs affecting this exact version
+  ON_FAIL: WARN — review CVE report; patch may be available
+
+CHECK: Google Update service is running [windows]
+  IF_FEATURE: Chrome Update Service
+  ACTION: (Get-Service gupdate).Status
+  EXPECT: Running
+  ON_FAIL: WARN — Chrome auto-updates are disabled; manual update required
+
+---
+
+## SBOM
+
+SBOM_FORMAT: SPDX-2.3
+SBOM_NAMESPACE: https://chromeenterprise.google/sbom/124.0.6367.82
+
+SBOM_ENTRY: Google Chrome
+  TYPE: application
+  VERSION: 124.0.6367.82
+  LICENSE: Proprietary (Google Chrome Terms of Service)
+  SUPPLIER: Google LLC
+  SOURCE_URL [windows]: https://dl.google.com/chrome/install/googlechromestandaloneenterprise64.msi
+  SOURCE_URL [macos]: https://dl.google.com/chrome/mac/universal/stable/googlechrome.dmg
+  SOURCE_URL [linux]: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  HASH [windows]: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+  HASH [macos]: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+  HASH [linux]: sha256:PLACEHOLDER_UPDATE_HASH_BEFORE_PRODUCTION_USE
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=Google+Chrome+124.0.6367.82
+  INSTALLED_PATH [windows]: C:\Program Files\Google\Chrome\Application\chrome.exe
+  INSTALLED_PATH [macos]: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+  INSTALLED_PATH [linux]: /usr/bin/google-chrome
+
+SBOM_ENTRY: Google Update (Omaha)
+  TYPE: runtime-dependency
+  VERSION: bundled with Chrome
+  LICENSE: Proprietary (Google)
+  SUPPLIER: Google LLC
+  SOURCE_URL: bundled in Chrome installer
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=Google+Omaha+updater
+
+---
+
+## AUDIT
+
+LOG_FORMAT: jsonl
+LOG_DESTINATION [interactive]: {{ENV:HOME}}/.aispec/audit/chrome-{{INSTALL_TIMESTAMP}}.audit.jsonl
+LOG_DESTINATION [silent]: {{ENV:AISPEC_AUDIT_DIR}}\chrome-{{INSTALL_TIMESTAMP}}.audit.jsonl
+
+SIEM_WEBHOOK: {{ENV:AISPEC_SIEM_ENDPOINT}}
+SIEM_AUTH_HEADER: Authorization: Bearer {{SECRET:siem_token}}
+HASH_CHAIN: true
+
+---
+
+## DEPLOY
+
+EXIT_CODE: 0    SUCCESS
+EXIT_CODE: 1    FAILURE
+EXIT_CODE: 2    MISSING_VAR
+EXIT_CODE: 3    ALREADY_INSTALLED
+EXIT_CODE: 4    SPEC_INTEGRITY_FAIL
+EXIT_CODE: 5    DOWNLOAD_INTEGRITY_FAIL
+EXIT_CODE: 6    PRIVILEGE_DENIED
+EXIT_CODE: 7    PREREQUISITE_FAIL
+EXIT_CODE: 8    TRANSACTION_ROLLBACK
+EXIT_CODE: 9    VALIDATION_FAIL
+EXIT_CODE: 10   OFFLINE_BUNDLE_REQUIRED
+EXIT_CODE: 11   REPAIR_COMPLETE
+EXIT_CODE: 12   UPGRADE_COMPLETE
+EXIT_CODE: 13   UNINSTALL_COMPLETE
+EXIT_CODE: 14   DOWNGRADE_BLOCKED
+EXIT_CODE: 3010 REBOOT_REQUIRED
+
+DETECTION [windows]:
+  METHOD: registry
+  KEY: HKLM:\SOFTWARE\Google\Chrome\BLBeacon
+  VALUE: version
+  EXPECTED: 124.0.6367.82
+
+DETECTION [macos]:
+  METHOD: command
+  COMMAND: /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --version
+  EXPECTED: contains "124.0.6367.82"
+
+DETECTION [linux]:
+  METHOD: command
+  COMMAND: google-chrome --version
+  EXPECTED: contains "124.0.6367.82"
+
+SILENT_INSTALL [windows]:
+  COMMAND: aispec-run chrome_enterprise.aispec --silent --vars chrome.aispec.vars --audit-dir C:\ProgramData\AISpec\Audit
+
+SILENT_INSTALL [macos]:
+  COMMAND: aispec-run chrome_enterprise.aispec --silent --vars chrome.aispec.vars --audit-dir /var/log/aispec
+
+SILENT_INSTALL [linux]:
+  COMMAND: aispec-run chrome_enterprise.aispec --silent --vars chrome.aispec.vars --audit-dir /var/log/aispec
+
+INTUNE:
+  APP_TYPE: Win32
+  INSTALL_COMMAND: ai.exe execute chrome_enterprise.aispec --silent --vars "%ProgramData%\AISpec\chrome.vars"
+  UNINSTALL_COMMAND: ai.exe execute chrome_enterprise.aispec --phase uninstall --silent
+  REPAIR_COMMAND: ai.exe execute chrome_enterprise.aispec --phase repair --silent
+  DETECTION_RULE_TYPE: Registry
+  DETECTION_RULE_KEY: HKEY_LOCAL_MACHINE\SOFTWARE\Google\Chrome\BLBeacon
+  DETECTION_RULE_VALUE: version
+  DETECTION_RULE_VALUE_DATA: 124.0.6367.82
+  DETECTION_RULE_TYPE: String comparison equals
+  RETURN_CODE_SUCCESS: 0
+  RETURN_CODE_SOFT_REBOOT: 3010
+
+JAMF:
+  PACKAGE_ID: com.google.Chrome
+  INSTALL_COMMAND: aispec-run chrome_enterprise.aispec --silent --vars /etc/aispec/chrome.vars
+  UNINSTALL_COMMAND: aispec-run chrome_enterprise.aispec --phase uninstall --silent
+  DETECTION_SCRIPT: /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --version | grep "124.0.6367.82"
+
+PROXY_SUPPORT: true
+// Spec honors HTTPS_PROXY, HTTP_PROXY, NO_PROXY environment variables for all downloads
+
+---
+
+## TROUBLESHOOT
+
+ISSUE: "Installation failed with error 1603 (Windows)"
+  CHECK: Is another MSI installation running? Error 1603 often means another installer is active.
+  ACTION: Wait for other installs to complete, then retry. Check Task Manager for msiexec.exe processes.
+
+ISSUE: "Installation failed with error 1618 (Windows)"
+  CHECK: Another MSI package is being installed simultaneously.
+  ACTION: Wait for the other install to complete. If stuck, restart the Windows Installer service: `net stop msiexec && net start msiexec`.
+
+ISSUE: "Code signature verification failed (macOS)"
+  CHECK: The downloaded DMG may be corrupt.
+  ACTION: Delete {{TEMPDIR}}/googlechrome.dmg and re-run the spec. If it fails again, check your internet connection for a proxy that might be intercepting HTTPS downloads.
+
+ISSUE: "google-chrome: command not found (Linux)"
+  CHECK: Was the DEB package installed successfully?
+  ACTION: Run `dpkg -l | grep google-chrome` to check. If not found, re-run the spec. Check that you have admin/sudo access.
+
+ISSUE: "Chrome opens but shows wrong version"
+  CHECK: Multiple Chrome versions may be installed, or Chrome may be running from a different path.
+  ACTION: Run `which google-chrome` (Linux/macOS) or check Task Manager → Properties (Windows) to confirm which binary is running.
+
+---
+
+## AI_NOTES
+
+- When presenting the pre-execution summary, emphasize to the user that Chrome requires admin rights to install on all platforms. This is expected and required by Chrome's installer — it is not a security concern with this spec.
+- If the user is on a managed corporate device, check whether Chrome may already be managed by MDM. The DETECT phase will identify this. Do not install if the device has a conflicting MDM-managed Chrome policy.
+- The PLACEHOLDER hashes throughout this spec MUST be replaced with actual SHA-256 hashes before this spec is used in production. This is a reference implementation — AI executors should warn users that hash verification will fail with placeholder values and refuse to proceed without confirmed hashes.
+- When upgrading, the user profile is never modified by the installer. Chrome preserves bookmarks, history, extensions, and settings across upgrades automatically.
+- This spec covers Chrome Enterprise (MSI-based, policy-friendly). It does NOT cover the consumer Chrome installer, which does not support silent install.

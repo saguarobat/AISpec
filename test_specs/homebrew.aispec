@@ -1,0 +1,268 @@
+## IDENTITY
+
+NAME: Homebrew + Formula Installer
+VERSION: Homebrew 4.x (latest)
+DESCRIPTION: Installs Homebrew on macOS, ensures PATH is configured correctly, then installs a user-specified formula
+AUTHOR: AISpec Working Group
+HOMEPAGE: https://brew.sh
+PLATFORMS: macos
+
+// Note: Homebrew also runs on Linux (Linuxbrew), but this spec targets macOS only.
+// The Linux experience is sufficiently different to warrant a separate spec.
+
+## VARIABLES
+
+VARIABLE FORMULA
+  PROMPT: "Which Homebrew formula (or cask) do you want to install? (e.g. wget, git, ffmpeg, --cask firefox)"
+  DEFAULT: wget
+
+## PREREQUISITES
+
+REQUIRE: macOS 12 Monterey or later
+  CHECK: sw_vers -productVersion
+  EXPECT: output is 12.x or higher
+  INSTALL: Upgrade macOS via System Settings → Software Update
+  VERIFY: sw_vers -productVersion
+
+REQUIRE: Xcode Command Line Tools
+  CHECK: xcode-select -p
+  EXPECT: output is a valid path (e.g. /Library/Developer/CommandLineTools)
+  INSTALL: xcode-select --install
+  // A GUI dialog will appear — click Install, not "Get Xcode"
+  // Takes 5-10 minutes on first install
+  VERIFY: xcode-select -p && git --version
+
+REQUIRE: curl
+  CHECK: which curl
+  EXPECT: /usr/bin/curl (ships with macOS)
+  INSTALL: curl is part of macOS — if missing, reinstall Xcode CLT
+  VERIFY: curl --version
+
+## INSTALL
+
+STEP 1: Check if Homebrew is already installed
+  ACTION: which brew
+  VERIFY: output is a file path (not "brew not found")
+  RECOVER: Homebrew is not installed — proceed to Step 2 to install it
+
+STEP 2: Install Homebrew
+  // This step is skipped if Step 1 verified brew exists
+  IF: brew is not found (Step 1 VERIFY failed)
+  THEN ACTION:
+    ```
+    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    ```
+  // The installer will ask for your password — this is expected
+  // It installs to /opt/homebrew on Apple Silicon, /usr/local on Intel
+  VERIFY: /opt/homebrew/bin/brew --version || /usr/local/bin/brew --version
+  RECOVER: See TROUBLESHOOT — "Homebrew install script fails"
+
+STEP 3: Configure PATH for Homebrew
+  // This is the most common Homebrew gotcha, especially on Apple Silicon Macs
+  ACTION: Check current shell and add Homebrew to PATH if not already present
+  ACTION [macos]:
+    ```
+    // Detect install location
+    if [ -f /opt/homebrew/bin/brew ]; then
+      BREW_PREFIX=/opt/homebrew
+    else
+      BREW_PREFIX=/usr/local
+    fi
+
+    // Add to shell profile if not already there
+    if ! grep -q "brew shellenv" ~/.zprofile 2>/dev/null; then
+      echo "eval \"\$($BREW_PREFIX/bin/brew shellenv)\"" >> ~/.zprofile
+    fi
+    if ! grep -q "brew shellenv" ~/.bash_profile 2>/dev/null; then
+      echo "eval \"\$($BREW_PREFIX/bin/brew shellenv)\"" >> ~/.bash_profile
+    fi
+
+    // Apply immediately in this session
+    eval "$($BREW_PREFIX/bin/brew shellenv)"
+    ```
+  VERIFY: which brew && brew --version
+  RECOVER: See TROUBLESHOOT — "brew command not found after install"
+
+STEP 4: Update Homebrew
+  ACTION: brew update
+  VERIFY: command exits without error (exit code 0)
+  RECOVER: If update fails due to git errors, run `brew doctor` first, then retry
+
+STEP 5: Run brew doctor
+  ACTION: brew doctor
+  VERIFY: output contains "Your system is ready to brew." or only minor warnings
+  RECOVER: Address each warning brew doctor reports — see TROUBLESHOOT for common ones
+
+STEP 6: Install {{FORMULA}}
+  ACTION: brew install {{FORMULA}}
+  VERIFY: brew list | grep -w "$(echo {{FORMULA}} | sed 's/--cask //')"
+  // Note: for casks, use `brew list --cask` to verify
+  RECOVER: See TROUBLESHOOT — "brew install fails"
+
+STEP 7: Confirm the installed tool works
+  // For most CLI formulae, run the tool with --version
+  // For casks, confirm the app appears in /Applications
+  ACTION [macos]: {{FORMULA}} --version 2>/dev/null || echo "(Run {{FORMULA}} manually to confirm it launched)"
+  VERIFY: command runs without "not found" error, or app appears in /Applications
+  RECOVER: See TROUBLESHOOT — "installed formula not found in PATH"
+
+## CONFIGURE
+
+CONFIG: Shell PATH (persistent)
+  LOCATION: ~/.zprofile (zsh, default on macOS Catalina+) or ~/.bash_profile (bash)
+  // Homebrew's shellenv handles this — if brew is in PATH, this is already configured
+  VERIFY: which brew returns /opt/homebrew/bin/brew or /usr/local/bin/brew
+
+CONFIG: Homebrew auto-update behavior (optional)
+  LOCATION: Shell profile (~/.zprofile or ~/.bash_profile)
+  FIELD HOMEBREW_NO_AUTO_UPDATE: 1
+  // Add this to suppress automatic updates when running brew install
+  ACTION: echo 'export HOMEBREW_NO_AUTO_UPDATE=1' >> ~/.zprofile
+  // Omit this if you want brew to auto-update before each install (default behavior)
+
+CONFIG: Homebrew analytics (optional — disable telemetry)
+  ACTION: brew analytics off
+  VERIFY: brew analytics returns "Analytics are disabled."
+
+## UPDATE
+
+STEP 1: Update Homebrew itself
+  ACTION: brew update
+  VERIFY: exits without error
+
+STEP 2: Upgrade all installed formulae
+  ACTION: brew upgrade
+  VERIFY: exits without error
+
+STEP 2: Upgrade a specific formula
+  ACTION: brew upgrade {{FORMULA}}
+  VERIFY: brew info {{FORMULA}} | grep -i "installed"
+
+STEP 3: Clean up old versions
+  ACTION: brew cleanup
+  VERIFY: exits without error
+
+## UNINSTALL
+
+STEP 1: Uninstall the formula installed by this spec
+  ACTION: brew uninstall {{FORMULA}}
+  VERIFY: brew list | grep -vw "$(echo {{FORMULA}} | sed 's/--cask //')"
+
+STEP 2: Uninstall Homebrew completely (optional — only if removing Homebrew entirely)
+  ACTION: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)"
+  // This is irreversible — confirm with user first
+  VERIFY: which brew returns nothing
+
+STEP 3: Remove PATH entries
+  ACTION: Remove the `eval "$(brew shellenv)"` line from ~/.zprofile and ~/.bash_profile
+  VERIFY: which brew returns nothing after opening a new terminal
+
+## TROUBLESHOOT
+
+PROBLEM: Homebrew install script fails
+  CHECK: Does the error mention "git" or "CLT"?
+    YES →
+      CAUSE: Xcode Command Line Tools are not installed or are outdated
+      FIX: Run `xcode-select --install` and wait for the install dialog to complete
+      FIX: If CLT is already installed but outdated: sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install
+      VERIFY: xcode-select -p && git --version
+    NO →
+      CHECK: Does the error mention "curl" or "SSL"?
+        YES →
+          CAUSE: Network or certificate issue
+          FIX: Try downloading the script manually and running it:
+            curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o /tmp/brew_install.sh
+            bash /tmp/brew_install.sh
+        NO →
+          CHECK: Does the error mention "Permission denied" for /usr/local?
+            YES →
+              CAUSE: /usr/local exists but is owned by root with incorrect permissions
+              FIX: sudo chown -R $(whoami) /usr/local/bin /usr/local/lib /usr/local/sbin
+              FIX: Then rerun the install script
+            NO →
+              FIX: Run `brew doctor` after partial installs and address listed issues
+              FIX: Try running the install script again — it is idempotent
+
+PROBLEM: brew command not found after install
+  CHECK: What CPU does the Mac have?
+    Apple Silicon (M1/M2/M3/M4, arm64) →
+      CAUSE: Homebrew installs to /opt/homebrew on Apple Silicon — not in the default PATH
+      FIX: Run this to add Homebrew to PATH immediately and persistently:
+        echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
+        eval "$(/opt/homebrew/bin/brew shellenv)"
+      VERIFY: which brew
+    Intel (x86_64) →
+      CAUSE: Homebrew installs to /usr/local on Intel — should be in PATH by default
+      FIX: echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.bash_profile && source ~/.bash_profile
+      VERIFY: which brew
+  CHECK: Are you using a non-default shell (fish, tcsh)?
+    YES →
+      CAUSE: Homebrew's shellenv uses POSIX sh syntax — incompatible with fish/tcsh
+      FIX [fish]: Add to ~/.config/fish/config.fish:
+        fish_add_path /opt/homebrew/bin
+        fish_add_path /opt/homebrew/sbin
+      VERIFY: which brew
+
+PROBLEM: brew doctor reports warnings
+  CHECK: Warning contains "Homebrew's bin is not in your PATH"?
+    YES → Apply the PATH fix in TROUBLESHOOT — "brew command not found after install"
+  CHECK: Warning contains "Your Xcode (X.X) is outdated"?
+    YES →
+      CAUSE: Full Xcode is installed but outdated; or CLT version mismatch
+      FIX: Update Xcode via App Store → Updates, OR:
+        sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install
+  CHECK: Warning contains "Unbrewed header files"?
+    YES →
+      CAUSE: Files in /usr/local/include not managed by Homebrew — usually harmless
+      FIX: Usually safe to ignore unless a formula fails to build
+  CHECK: Warning contains "config script" for a library?
+    YES →
+      CAUSE: Older version of a library installed outside Homebrew may conflict
+      FIX: brew install the library version and check if the warning clears
+
+PROBLEM: brew install {{FORMULA}} fails with build error
+  CHECK: Is the formula a cask (GUI app) or a regular formula (CLI tool)?
+    CASK (you used --cask flag) →
+      CHECK: Is the error "It seems there is already an App at..."?
+        YES →
+          CAUSE: App already installed outside Homebrew (e.g. downloaded manually)
+          FIX: brew install --cask --force {{FORMULA}}
+          FIX: Or move the existing app to Trash first, then retry
+    REGULAR FORMULA →
+      CHECK: Does error say "No available formula with the name..."?
+        YES →
+          CAUSE: Typo in formula name, or formula is in a non-default tap
+          FIX: Run `brew search {{FORMULA}}` to find the correct name
+          FIX: If it's a third-party formula, tap the source first:
+            brew tap <owner>/<repo>
+            brew install <owner>/<repo>/{{FORMULA}}
+      CHECK: Does error mention missing dependencies or compiler errors?
+        YES →
+          FIX: brew install --verbose {{FORMULA}} to see full build output
+          FIX: Run `brew doctor` — resolve all warnings before retrying
+          FIX: Check if the formula has known issues: brew info {{FORMULA}}
+
+PROBLEM: Installed formula not found in PATH
+  CHECK: Run `brew info {{FORMULA}}` — does it show "keg-only"?
+    YES →
+      CAUSE: keg-only formulae are not linked into /usr/local or /opt/homebrew — they would conflict with system versions
+      FIX: The formula output shows the exact path. Add it manually:
+        echo 'export PATH="$(brew --prefix {{FORMULA}})/bin:$PATH"' >> ~/.zprofile
+        source ~/.zprofile
+      VERIFY: which {{FORMULA}}
+    NO →
+      CHECK: Run `brew link {{FORMULA}}` — does it succeed?
+        YES → Now check `which {{FORMULA}}`
+        NO →
+          CAUSE: Link conflict with an existing file
+          FIX: brew link --overwrite {{FORMULA}}
+          FIX: If still failing: brew unlink {{FORMULA}} && brew link {{FORMULA}}
+
+## AI_NOTES
+
+- Collect FORMULA before starting — confirm the spelling by running `brew search` mentally; common misspellings: ffmpeg (not ffmpg), wget (not wGet), python@3.12 (versioned)
+- Step 1 and Step 2 are conditional — if brew is already installed, skip Step 2 and proceed to Step 3
+- The PATH issue (Step 3) is the single most common Homebrew support case on Apple Silicon — always apply the shellenv setup even when brew is already installed, in case it was set up for a different user
+- If FORMULA contains "--cask", the install target is a GUI application — verification via --version may not apply; check /Applications instead
+- brew doctor warnings marked "This is OK" by Homebrew do not need to block the install
+- If the user has both Xcode and CLT installed, brew may complain about conflicts — safe to use `sudo xcode-select --switch /Library/Developer/CommandLineTools` to prefer CLT for CLI work

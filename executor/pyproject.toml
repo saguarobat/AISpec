@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "aispec-run"
+version = "0.1.0"
+description = "AISpec reference executor — AI-powered cross-platform software installer"
+readme = "README.md"
+license = { text = "CC0-1.0" }
+requires-python = ">=3.9"
+dependencies = [
+    "anthropic>=0.28.0",
+    "httpx>=0.27.0",
+]
+
+[project.scripts]
+aispec-run = "aispec_run.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["aispec_run*"]

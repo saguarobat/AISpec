@@ -1,0 +1,938 @@
+# PostgreSQL 16 — AISpec Reference Implementation
+# Demonstrates deep Linux/macOS/Windows service management, config file editing,
+# database cluster initialization, pg_hba.conf, firewall, and full lifecycle.
+#
+# Lifecycle phases: install, repair, upgrade, uninstall
+# Platforms: windows, macos, linux
+# Author: AISpec Reference Library
+
+## IDENTITY
+
+NAME: PostgreSQL
+VERSION: 16.3
+SPEC_VERSION: 0.3
+DESCRIPTION: PostgreSQL open source relational database server — all platforms
+AUTHOR: AISpec Reference Library
+AUTHOR_EMAIL: security@aispec.org
+HOMEPAGE: https://www.postgresql.org
+PLATFORMS: windows, macos, linux
+PRODUCT_CODE: {B1234567-ABCD-4EF0-9012-3456789ABCDE}
+UPGRADE_CODE: {A0000001-0000-0000-0000-000000000016}
+LIFECYCLE_PHASES: install, repair, upgrade, uninstall
+MIN_CONFORMANCE: Standard
+DEPLOY_MODE: interactive
+SPEC_HASH: sha256:PLACEHOLDER_REPLACE_WITH_ACTUAL_HASH_BEFORE_SIGNING
+
+AI_CAPABILITIES_REQUIRED:
+  - file_system_write
+  - privilege_escalation
+  - network_access
+  - process_execution
+  - registry_write          // windows only
+  - service_management
+  - binary_hash_verify
+  - code_signature_verify
+  - secret_collection       // for superuser password
+
+---
+
+## SECURITY
+
+SPEC_SIGNING_KEY: PLACEHOLDER_SIGNING_KEY
+SPEC_SIGNING_AUTHORITY: AISpec Reference Library
+DOWNLOAD_POLICY: all-downloads-verified
+ALLOWED_PRIVILEGE_ESCALATION: UAC, sudo, su
+
+PRIVILEGE_SUMMARY:
+  - Steps requiring admin/root: all install steps (service + system files)
+  - Steps requiring user: none
+  - Default privilege: admin/root
+
+---
+
+## NETWORK
+
+https://get.enterprisedb.com: Windows PostgreSQL installer (EDB distribution)
+https://ftp.postgresql.org: Source tarballs and checksums
+https://apt.postgresql.org: Debian/Ubuntu PostgreSQL apt repository
+https://download.postgresql.org: macOS installer package
+https://yum.postgresql.org: RHEL/Fedora PostgreSQL yum repository
+https://keys.openpgp.org: PostgreSQL GPG signing key
+
+---
+
+## VARIABLES
+
+VARIABLE PGPORT
+  PROMPT: "PostgreSQL port number"
+  DEFAULT: 5432
+  SILENT_VAR: PGPORT=5432
+
+VARIABLE PGDATA
+  PROMPT: "PostgreSQL data directory"
+  DEFAULT [windows]: C:\Program Files\PostgreSQL\16\data
+  DEFAULT [macos]: /usr/local/var/postgresql@16
+  DEFAULT [linux]: /var/lib/postgresql/16/main
+  SILENT_VAR [linux]: PGDATA=/var/lib/postgresql/16/main
+
+VARIABLE PGUSER
+  PROMPT: "PostgreSQL superuser name"
+  DEFAULT: postgres
+  SILENT_VAR: PGUSER=postgres
+
+VARIABLE INSTALL_DIR
+  PROMPT: "Installation directory"
+  DEFAULT [windows]: C:\Program Files\PostgreSQL\16
+  DEFAULT [macos]: /usr/local/opt/postgresql@16
+  DEFAULT [linux]: /usr/lib/postgresql/16
+  SILENT_VAR [windows]: INSTALL_DIR=C:\Program Files\PostgreSQL\16
+
+VARIABLE ALLOW_REMOTE
+  PROMPT: "Allow remote connections? (adds listen_addresses = '*' to postgresql.conf)"
+  DEFAULT: false
+  SILENT_VAR: ALLOW_REMOTE=false
+
+VARIABLE SUPERUSER_PASSWORD
+  PROMPT: "PostgreSQL superuser password"
+  // Collected securely via {{SECRET:pg_superuser_password}}
+  REQUIRED: true
+
+---
+
+## DETECT
+
+DETECT_CURRENT [windows]:
+  METHOD: registry
+  KEY: HKLM:\SOFTWARE\PostgreSQL\Installations\postgresql-x64-16
+  VALUE: Version
+  EXPECTED: 16.3
+
+DETECT_CURRENT [macos]:
+  METHOD: command
+  COMMAND: /usr/local/opt/postgresql@16/bin/postgres --version 2>/dev/null
+  EXPECTED: output contains "16.3"
+
+DETECT_CURRENT [linux]:
+  METHOD: command
+  COMMAND: pg_lsclusters 2>/dev/null | grep "^16 " || psql --version 2>/dev/null
+  EXPECTED: output contains "16"
+  VERSION_REGEX: "PostgreSQL ([0-9]+\\.[0-9]+)"
+
+DETECT_FAMILY [windows]:
+  METHOD: registry
+  KEY: HKLM:\SOFTWARE\PostgreSQL\Installations
+  // AI enumerates subkeys to find any postgresql-x64-* installation
+  VERSION_SUBKEY_PATTERN: postgresql-x64-{MAJOR}
+  VERSION_VALUE: Version
+
+DETECT_FAMILY [linux]:
+  METHOD: command
+  COMMAND: pg_lsclusters 2>/dev/null | head -1
+  VERSION_REGEX: "^([0-9]+)"
+
+DETECT_DAMAGE [linux]:
+  CHECK: file exists at /usr/lib/postgresql/16/bin/postgres
+  CHECK: systemctl is-enabled postgresql 2>/dev/null || service postgresql status 2>/dev/null
+  CHECK: test -d {{PGDATA}}
+
+DETECT_DAMAGE [macos]:
+  CHECK: file exists at /usr/local/opt/postgresql@16/bin/postgres
+  CHECK: brew services list 2>/dev/null | grep "postgresql@16"
+
+DETECT_DAMAGE [windows]:
+  CHECK: file exists at {{INSTALL_DIR}}\bin\postgres.exe
+  CHECK: (Get-Service postgresql-x64-16 -ErrorAction SilentlyContinue) -ne $null
+
+---
+
+## PREREQUISITES
+
+REQUIRE: 512 MB free disk space (data directory)
+  CHECK: sufficient disk space at parent of {{PGDATA}}
+  EXPECT: at least 536870912 bytes free
+  ON_MISSING: ABORT — insufficient disk space for PostgreSQL data directory
+
+REQUIRE: Port {{PGPORT}} not in use
+  CHECK [linux]: ss -tlnp | grep ":{{PGPORT}} " || netstat -tlnp 2>/dev/null | grep ":{{PGPORT}} "
+  CHECK [macos]: lsof -i :{{PGPORT}} 2>/dev/null
+  CHECK [windows]: netstat -an | findstr ":{{PGPORT}} "
+  EXPECT: no output (port is free)
+  ON_MISSING: ABORT — port {{PGPORT}} is already in use. Change PGPORT or free the port.
+
+REQUIRE: Homebrew [macos]
+  CHECK [macos]: which brew
+  EXPECT: exit code 0
+  ON_MISSING:
+    AISPEC: https://registry.aispec.org/specs/homebrew/brew/latest/brew.aispec
+    AISPEC_HASH: sha256:PLACEHOLDER
+
+REQUIRE: systemd or SysV init [linux]
+  CHECK [linux]: systemctl --version 2>/dev/null || service --version 2>/dev/null
+  EXPECT: exit code 0
+  ON_MISSING: WARN — no supported init system detected; service autostart will not be configured
+
+---
+
+## FEATURES
+
+FEATURE: PostgreSQL Server
+  DESCRIPTION: Core database server (required)
+  REQUIRED: true
+  DEFAULT: selected
+  DISK_SPACE: 50 MB
+
+FEATURE: pgAdmin 4
+  DESCRIPTION: Web-based PostgreSQL administration interface
+  DEFAULT: selected
+  DISK_SPACE [windows]: 320 MB
+  DISK_SPACE [macos]: 280 MB
+  DISK_SPACE [linux]: 180 MB
+  REQUIRES: PostgreSQL Server
+
+FEATURE: Command Line Tools
+  DESCRIPTION: psql, pg_dump, pg_restore, pg_basebackup and other CLI tools
+  DEFAULT: selected
+  DISK_SPACE: 8 MB
+
+FEATURE: Stack Builder
+  DESCRIPTION: Wizard to install additional PostgreSQL tools and drivers
+  DEFAULT: unselected
+  DISK_SPACE [windows]: 5 MB
+
+---
+
+## INSTALL
+
+PROCESS_CHECK [windows]: postgres.exe
+  ON_RUNNING: PROMPT "PostgreSQL is currently running. Stop the service before installing?"
+  FORCE_QUIT: false
+
+// ─── Linux (Debian/Ubuntu) ────────────────────────────────────────────────────
+
+TRANSACTION: Install PostgreSQL (Linux/Debian)
+
+  STEP 1: Add PostgreSQL apt repository signing key [linux]
+    PRIVILEGE: root
+    ACTION:
+      DOWNLOAD: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+      DEST: {{TEMPDIR}}/postgresql-signing-key.asc
+      HASH: sha256:PLACEHOLDER_UPDATE_BEFORE_PRODUCTION
+      RUN: gpg --dearmor -o /usr/share/keyrings/postgresql-archive-keyring.gpg "{{TEMPDIR}}/postgresql-signing-key.asc"
+    VERIFY: file exists at /usr/share/keyrings/postgresql-archive-keyring.gpg
+    RECOVER: If gpg fails, try installing gnupg first: `apt-get install -y gnupg`
+    ROLLBACK_ACTION: rm -f /usr/share/keyrings/postgresql-archive-keyring.gpg
+    LOG: "Added PostgreSQL apt repository signing key"
+
+  STEP 2: Add PostgreSQL apt repository [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: echo "deb [signed-by=/usr/share/keyrings/postgresql-archive-keyring.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+      RUN: apt-get update
+    VERIFY: file exists at /etc/apt/sources.list.d/pgdg.list
+    RECOVER: Verify lsb_release is installed (`apt-get install -y lsb-release`) and the codename is supported on apt.postgresql.org.
+    ROLLBACK_ACTION: rm -f /etc/apt/sources.list.d/pgdg.list
+    LOG: "Added PostgreSQL apt repository"
+
+  STEP 3: Install PostgreSQL server package [linux]
+    PRIVILEGE: root
+    ACTION: apt-get install -y postgresql-16
+    VERIFY: which pg_lsclusters && pg_lsclusters | grep "^16 "
+    RECOVER: If dependency errors occur, run `apt-get install -f` then retry. Check that the pgdg repository was added successfully in Step 2.
+    ROLLBACK_ACTION: apt-get remove -y postgresql-16 postgresql-client-16
+    LOG: "Installed postgresql-16 package"
+
+  STEP 4: Verify cluster was initialized [linux]
+    PRIVILEGE: root
+    ACTION: pg_lsclusters | grep "^16 main"
+    VERIFY: output contains "16  main"
+    RECOVER: If cluster was not auto-created, run `pg_createcluster 16 main` manually.
+    LOG: "Verified PostgreSQL 16 main cluster exists"
+
+  STEP 5: Set superuser password [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: systemctl start postgresql
+      RUN: sudo -u postgres psql -c "ALTER USER {{PGUSER}} PASSWORD '{{SECRET:pg_superuser_password}}';"
+    VERIFY: sudo -u postgres psql -c "\du" | grep "{{PGUSER}}"
+    RECOVER: If psql connection fails, check that the cluster started: `pg_lsclusters`. If status is 'down', check logs: `journalctl -u postgresql`.
+    LOG: "Set PostgreSQL superuser password [REDACTED]"
+
+  STEP 6: Configure postgresql.conf [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: sed -i "s/#port = 5432/port = {{PGPORT}}/" /etc/postgresql/16/main/postgresql.conf
+      IF: {{ALLOW_REMOTE}} == "true"
+      THEN ACTION: sed -i "s/#listen_addresses = 'localhost'/listen_addresses = '*'/" /etc/postgresql/16/main/postgresql.conf
+    VERIFY: grep "^port = {{PGPORT}}" /etc/postgresql/16/main/postgresql.conf
+    RECOVER: Manually edit /etc/postgresql/16/main/postgresql.conf and set port = {{PGPORT}}.
+    ROLLBACK_ACTION: sed -i "s/^port = {{PGPORT}}/#port = 5432/" /etc/postgresql/16/main/postgresql.conf
+    LOG: "Configured postgresql.conf — port={{PGPORT}}, listen_addresses={{ALLOW_REMOTE}}"
+
+  STEP 7: Configure pg_hba.conf [linux]
+    PRIVILEGE: root
+    ACTION:
+      IF: {{ALLOW_REMOTE}} == "true"
+      THEN ACTION:
+        RUN: echo "# AISpec-managed: allow remote connections with password" >> /etc/postgresql/16/main/pg_hba.conf
+        RUN: echo "host    all             all             0.0.0.0/0               scram-sha-256" >> /etc/postgresql/16/main/pg_hba.conf
+    VERIFY: file exists at /etc/postgresql/16/main/pg_hba.conf
+    // AI NOTE: scram-sha-256 is the most secure password auth method in PG16.
+    // md5 is legacy — never use md5 in new installations.
+    ROLLBACK_ACTION: sed -i '/AISpec-managed: allow remote/d;/0\.0\.0\.0\/0.*scram-sha-256/d' /etc/postgresql/16/main/pg_hba.conf
+    LOG: "Configured pg_hba.conf for remote access: {{ALLOW_REMOTE}}"
+
+  STEP 8: Configure firewall [linux]
+    IF: {{ALLOW_REMOTE}} == "true"
+    PRIVILEGE: root
+    ACTION:
+      FIREWALL: PostgreSQL
+      OPERATION: add
+      PROTOCOL: TCP
+      PORT: {{PGPORT}}
+      DIRECTION: inbound
+      ACTION_RULE: allow
+    ROLLBACK_ACTION:
+      FIREWALL: PostgreSQL
+      OPERATION: remove
+    LOG: "Added firewall rule for PostgreSQL port {{PGPORT}}"
+
+  STEP 9: Enable and restart PostgreSQL service [linux]
+    PRIVILEGE: root
+    ACTION:
+      SERVICE: postgresql
+      OPERATION: stop
+    ACTION:
+      SERVICE: postgresql
+      OPERATION: start
+    ACTION [linux]:
+      RUN: systemctl enable postgresql
+    VERIFY: systemctl is-active postgresql
+    RECOVER: Check PostgreSQL logs: `journalctl -u postgresql -n 50`. Common issues — port conflict (check Step prerequisite), data directory permissions (should be owned by postgres:postgres mode 700).
+    LOG: "Enabled and started PostgreSQL service"
+
+END_TRANSACTION
+
+// ─── Linux (RHEL/Fedora/CentOS) ───────────────────────────────────────────────
+
+TRANSACTION: Install PostgreSQL (Linux/RPM)
+
+  STEP 1: Add PostgreSQL yum repository [linux]
+    // AI: detect whether dnf or yum is available; prefer dnf
+    PRIVILEGE: root
+    ACTION:
+      DOWNLOAD: https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm
+      DEST: {{TEMPDIR}}/pgdg-redhat-repo-latest.noarch.rpm
+      HASH: sha256:PLACEHOLDER_UPDATE_BEFORE_PRODUCTION
+      RUN: dnf install -y "{{TEMPDIR}}/pgdg-redhat-repo-latest.noarch.rpm"
+      RUN: dnf -qy module disable postgresql
+    VERIFY: dnf repolist | grep "pgdg16"
+    ROLLBACK_ACTION: dnf remove -y pgdg-redhat-repo
+    LOG: "Added PostgreSQL RHEL yum repository"
+
+  STEP 2: Install PostgreSQL server [linux]
+    PRIVILEGE: root
+    ACTION: dnf install -y postgresql16-server
+    VERIFY: which postgres || test -f /usr/pgsql-16/bin/postgres
+    ROLLBACK_ACTION: dnf remove -y postgresql16-server postgresql16
+    LOG: "Installed postgresql16-server package"
+
+  STEP 3: Initialize database cluster [linux]
+    PRIVILEGE: root
+    ACTION: /usr/pgsql-16/bin/postgresql-16-setup initdb
+    VERIFY: test -f /var/lib/pgsql/16/data/PG_VERSION
+    RECOVER: If initdb fails, check disk space and permissions on /var/lib/pgsql/16/data.
+    ROLLBACK_ACTION: rm -rf /var/lib/pgsql/16/data/*
+    LOG: "Initialized PostgreSQL 16 database cluster"
+
+  STEP 4: Set superuser password [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: systemctl start postgresql-16
+      RUN: sudo -u postgres psql -c "ALTER USER {{PGUSER}} PASSWORD '{{SECRET:pg_superuser_password}}';"
+    VERIFY: systemctl is-active postgresql-16
+    LOG: "Set PostgreSQL superuser password [REDACTED]"
+
+  STEP 5: Configure port and remote access [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: sed -i "s/#port = 5432/port = {{PGPORT}}/" /var/lib/pgsql/16/data/postgresql.conf
+      IF: {{ALLOW_REMOTE}} == "true"
+      THEN ACTION:
+        RUN: sed -i "s/#listen_addresses = 'localhost'/listen_addresses = '*'/" /var/lib/pgsql/16/data/postgresql.conf
+        RUN: echo "host all all 0.0.0.0/0 scram-sha-256" >> /var/lib/pgsql/16/data/pg_hba.conf
+    LOG: "Configured postgresql.conf and pg_hba.conf"
+
+  STEP 6: Configure firewall (firewalld) [linux]
+    IF: {{ALLOW_REMOTE}} == "true"
+    PRIVILEGE: root
+    ACTION:
+      FIREWALL: PostgreSQL
+      OPERATION: add
+      BACKEND: firewalld
+      PROTOCOL: TCP
+      PORT: {{PGPORT}}
+      DIRECTION: inbound
+      ACTION_RULE: allow
+    LOG: "Added firewalld rule for PostgreSQL"
+
+  STEP 7: Enable and start service [linux]
+    PRIVILEGE: root
+    ACTION:
+      SERVICE: postgresql-16
+      OPERATION: start
+      RUN: systemctl enable postgresql-16
+    VERIFY: systemctl is-active postgresql-16
+    RECOVER: Check `journalctl -u postgresql-16 -n 50` for errors.
+    LOG: "Enabled and started postgresql-16 service"
+
+END_TRANSACTION
+
+// ─── macOS ────────────────────────────────────────────────────────────────────
+
+TRANSACTION: Install PostgreSQL (macOS)
+
+  STEP 1: Install PostgreSQL via Homebrew [macos]
+    PRIVILEGE: user
+    ACTION: brew install postgresql@16
+    VERIFY: test -f /usr/local/opt/postgresql@16/bin/postgres || test -f /opt/homebrew/opt/postgresql@16/bin/postgres
+    RECOVER: If brew install fails, try `brew update && brew install postgresql@16`. Check Homebrew is up to date.
+    ROLLBACK_ACTION: brew uninstall postgresql@16
+    LOG: "Installed postgresql@16 via Homebrew"
+
+  STEP 2: Initialize database cluster [macos]
+    PRIVILEGE: user
+    ACTION:
+      RUN: initdb --locale=C -E UTF-8 "{{PGDATA}}" 2>/dev/null || echo "already initialized"
+    VERIFY: test -f "{{PGDATA}}/PG_VERSION"
+    RECOVER: If initdb fails, check that {{PGDATA}} directory is writable and doesn't already contain a cluster from a different version.
+    LOG: "Initialized PostgreSQL data directory at {{PGDATA}}"
+
+  STEP 3: Configure port [macos]
+    PRIVILEGE: user
+    ACTION:
+      RUN: sed -i '' "s/#port = 5432/port = {{PGPORT}}/" "{{PGDATA}}/postgresql.conf"
+      IF: {{ALLOW_REMOTE}} == "true"
+      THEN ACTION:
+        RUN: sed -i '' "s/#listen_addresses = 'localhost'/listen_addresses = '*'/" "{{PGDATA}}/postgresql.conf"
+        RUN: echo "host all all 0.0.0.0/0 scram-sha-256" >> "{{PGDATA}}/pg_hba.conf"
+    VERIFY: grep "^port = {{PGPORT}}" "{{PGDATA}}/postgresql.conf"
+    LOG: "Configured postgresql.conf port={{PGPORT}}"
+
+  STEP 4: Set superuser password [macos]
+    PRIVILEGE: user
+    ACTION:
+      RUN: pg_ctl -D "{{PGDATA}}" start -l "{{PGDATA}}/postgresql.log"
+      RUN: psql postgres -c "ALTER USER {{PGUSER}} PASSWORD '{{SECRET:pg_superuser_password}}';"
+    VERIFY: psql postgres -c "\conninfo" 2>/dev/null
+    LOG: "Set superuser password [REDACTED]"
+
+  STEP 5: Register as launchd service [macos]
+    PRIVILEGE: user
+    ACTION:
+      SERVICE: postgresql@16
+      OPERATION: create
+      PLIST_PATH: ~/Library/LaunchAgents/homebrew.mxcl.postgresql@16.plist
+      BINARY: /usr/local/opt/postgresql@16/bin/postgres
+      START: at-load
+      KEEP_ALIVE: true
+    VERIFY: brew services list | grep "postgresql@16.*started"
+    RECOVER: Run `brew services restart postgresql@16`. Check logs at {{PGDATA}}/postgresql.log.
+    LOG: "Registered PostgreSQL as launchd service"
+
+  STEP 6: Add to PATH [macos]
+    PRIVILEGE: user
+    ACTION:
+      ENV_VAR: PATH
+      OPERATION: append
+      VALUE: /usr/local/opt/postgresql@16/bin
+      SCOPE: user
+      DEDUPLICATE: true
+    LOG: "Added PostgreSQL binaries to PATH"
+
+END_TRANSACTION
+
+// ─── Windows ──────────────────────────────────────────────────────────────────
+
+TRANSACTION: Install PostgreSQL (Windows)
+
+  STEP 1: Download EDB PostgreSQL installer [windows]
+    PRIVILEGE: user
+    ACTION:
+      DOWNLOAD: https://get.enterprisedb.com/postgresql/postgresql-16.3-1-windows-x64.exe
+      DEST: {{TEMPDIR}}\postgresql-16.3-1-windows-x64.exe
+      HASH: sha256:PLACEHOLDER_UPDATE_BEFORE_PRODUCTION
+      SIGNATURE: Authenticode, subject="EnterpriseDB Corporation"
+    VERIFY: file exists at {{TEMPDIR}}\postgresql-16.3-1-windows-x64.exe AND size > 200000000
+    RECOVER: Check network connectivity. Verify https://get.enterprisedb.com is reachable.
+    ROLLBACK_ACTION: Remove-Item "{{TEMPDIR}}\postgresql-16.3-1-windows-x64.exe" -ErrorAction SilentlyContinue
+    LOG: "Downloaded PostgreSQL 16.3 Windows installer"
+
+  STEP 2: Run PostgreSQL installer silently [windows]
+    PRIVILEGE: admin
+    ACTION:
+      RUN: "{{TEMPDIR}}\postgresql-16.3-1-windows-x64.exe" --mode unattended --unattendedmodeui none --prefix "{{INSTALL_DIR}}" --datadir "{{PGDATA}}" --serverport {{PGPORT}} --superpassword "{{SECRET:pg_superuser_password}}" --serviceaccount "NT AUTHORITY\NetworkService"
+    VERIFY: Test-Path "{{INSTALL_DIR}}\bin\postgres.exe"
+    RECOVER: Check Windows Event Log for installer errors. Ensure no other PostgreSQL version is installed at the same port. Run installer manually for interactive troubleshooting.
+    ROLLBACK_ACTION: "{{INSTALL_DIR}}\uninstall-postgresql.exe" --mode unattended --unattendedmodeui none
+    LOG: "Installed PostgreSQL 16 via EDB installer [password REDACTED]"
+
+  STEP 3: Verify service is running [windows]
+    PRIVILEGE: user
+    ACTION: (Get-Service postgresql-x64-16).Status
+    VERIFY: output contains "Running"
+    RECOVER: Run `Start-Service postgresql-x64-16`. If it fails, check Event Viewer → Windows Logs → Application for PostgreSQL errors.
+    LOG: "Verified postgresql-x64-16 service is running"
+
+  STEP 4: Configure remote access [windows]
+    IF: {{ALLOW_REMOTE}} == "true"
+    PRIVILEGE: admin
+    ACTION:
+      RUN: (Get-Content "{{PGDATA}}\postgresql.conf") -replace "#listen_addresses = 'localhost'", "listen_addresses = '*'" | Set-Content "{{PGDATA}}\postgresql.conf"
+      RUN: Add-Content "{{PGDATA}}\pg_hba.conf" "`nhost    all             all             0.0.0.0/0               scram-sha-256"
+    LOG: "Configured postgresql.conf and pg_hba.conf for remote access"
+
+  STEP 5: Add firewall rule [windows]
+    IF: {{ALLOW_REMOTE}} == "true"
+    PRIVILEGE: admin
+    ACTION:
+      FIREWALL: PostgreSQL Server
+      OPERATION: add
+      PROTOCOL: TCP
+      PORT: {{PGPORT}}
+      DIRECTION: inbound
+      ACTION_RULE: allow
+      PROFILE [windows]: domain, private
+      PROGRAM [windows]: "{{INSTALL_DIR}}\bin\postgres.exe"
+    ROLLBACK_ACTION:
+      FIREWALL: PostgreSQL Server
+      OPERATION: remove
+    LOG: "Added Windows Firewall rule for PostgreSQL port {{PGPORT}}"
+
+  STEP 6: Add binaries to system PATH [windows]
+    PRIVILEGE: admin
+    ACTION:
+      ENV_VAR: PATH
+      OPERATION: append
+      VALUE: {{INSTALL_DIR}}\bin
+      SCOPE: machine
+      DEDUPLICATE: true
+    LOG: "Added {{INSTALL_DIR}}\bin to system PATH"
+
+  STEP 7: Clean up installer [windows]
+    PRIVILEGE: user
+    ACTION: Remove-Item "{{TEMPDIR}}\postgresql-16.3-1-windows-x64.exe" -Force -ErrorAction SilentlyContinue
+    LOG: "Cleaned up installer temp file"
+
+END_TRANSACTION
+
+---
+
+## CONFIGURE
+
+CONFIG: Test connection
+  ACTION [linux]: sudo -u postgres psql -c "SELECT version();"
+  ACTION [macos]: psql postgres -c "SELECT version();"
+  ACTION [windows]: & "{{INSTALL_DIR}}\bin\psql.exe" -U {{PGUSER}} -c "SELECT version();"
+  VERIFY: output contains "PostgreSQL 16"
+  // AI presents this as a post-install connectivity test
+
+CONFIG: Create initial database (optional)
+  PROMPT: "Create an initial database? (e.g. 'myapp_db')"
+  IF_CONFIRMED:
+    FIELD database_name: {{DATABASE_NAME}}
+    ACTION [linux]: sudo -u postgres createdb {{DATABASE_NAME}}
+    ACTION [macos]: createdb {{DATABASE_NAME}}
+    ACTION [windows]: & "{{INSTALL_DIR}}\bin\createdb.exe" -U {{PGUSER}} {{DATABASE_NAME}}
+    VERIFY: database {{DATABASE_NAME}} exists
+
+---
+
+## REPAIR
+
+PROCESS_CHECK: postgres
+  ON_RUNNING: WARN "PostgreSQL is running — repair will restart the service."
+
+CHECK R1: PostgreSQL binary exists [linux]
+  ACTION: test -f /usr/lib/postgresql/16/bin/postgres
+  ON_FAIL: RESTORE R1
+
+CHECK R1: PostgreSQL binary exists [windows]
+  ACTION: Test-Path "{{INSTALL_DIR}}\bin\postgres.exe"
+  ON_FAIL: RESTORE R1
+
+CHECK R2: Service is running [linux]
+  ACTION: systemctl is-active postgresql
+  ON_FAIL: RESTORE R2
+
+CHECK R2: Service is running [windows]
+  ACTION: (Get-Service postgresql-x64-16).Status -eq "Running"
+  ON_FAIL: RESTORE R2
+
+CHECK R3: Data directory exists and has correct ownership [linux]
+  ACTION: test -d {{PGDATA}} && stat -c "%U" {{PGDATA}} | grep "postgres"
+  ON_FAIL: RESTORE R3
+
+CHECK R4: postgresql.conf is readable [linux]
+  ACTION: test -r /etc/postgresql/16/main/postgresql.conf
+  ON_FAIL: RESTORE R4
+
+RESTORE R1: Reinstall PostgreSQL package [linux]
+  PRIVILEGE: root
+  ACTION: apt-get install --reinstall -y postgresql-16
+  VERIFY: test -f /usr/lib/postgresql/16/bin/postgres
+  LOG: "Repaired: reinstalled postgresql-16 package"
+
+RESTORE R1: Reinstall PostgreSQL [windows]
+  PRIVILEGE: admin
+  ACTION:
+    DOWNLOAD: https://get.enterprisedb.com/postgresql/postgresql-16.3-1-windows-x64.exe
+    DEST: {{TEMPDIR}}\postgresql-16.3-1-windows-x64.exe
+    HASH: sha256:PLACEHOLDER_UPDATE_BEFORE_PRODUCTION
+    SIGNATURE: Authenticode, subject="EnterpriseDB Corporation"
+    RUN: "{{TEMPDIR}}\postgresql-16.3-1-windows-x64.exe" --mode unattended --unattendedmodeui none --prefix "{{INSTALL_DIR}}" --datadir "{{PGDATA}}" --serverport {{PGPORT}} --superpassword "{{SECRET:pg_superuser_password}}"
+  LOG: "Repaired: reinstalled PostgreSQL binary"
+
+RESTORE R2: Restart service [linux]
+  PRIVILEGE: root
+  ACTION:
+    SERVICE: postgresql
+    OPERATION: start
+  VERIFY: systemctl is-active postgresql
+  RECOVER: Check `journalctl -u postgresql -n 50`. Common cause — config file syntax error. Run `pg_lsclusters` to see cluster status.
+  LOG: "Repaired: restarted PostgreSQL service"
+
+RESTORE R3: Fix data directory ownership [linux]
+  PRIVILEGE: root
+  ACTION: chown -R postgres:postgres {{PGDATA}} && chmod 700 {{PGDATA}}
+  VERIFY: stat -c "%U:%G %a" {{PGDATA}} | grep "postgres:postgres 700"
+  LOG: "Repaired: fixed data directory ownership and permissions"
+
+RESTORE R4: Restore postgresql.conf from backup [linux]
+  PRIVILEGE: root
+  ACTION:
+    IF: file exists at /etc/postgresql/16/main/postgresql.conf.bak
+    THEN ACTION: cp /etc/postgresql/16/main/postgresql.conf.bak /etc/postgresql/16/main/postgresql.conf
+    ELSE ACTION: pg_lsclusters -h | grep "^16 main" && pg_ctlcluster 16 main start --skip-systemctl
+  LOG: "Repaired: restored postgresql.conf"
+
+---
+
+## UPGRADE
+
+// Upgrading PostgreSQL major versions (e.g. 15 → 16) requires pg_upgrade.
+// Minor version upgrades (e.g. 16.2 → 16.3) are handled by package manager.
+
+FROM_VERSION: 16.x
+// Minor version upgrade — package manager handles it, no data migration needed
+
+  STEP UP1: Stop PostgreSQL service [linux]
+    PRIVILEGE: root
+    ACTION:
+      SERVICE: postgresql
+      OPERATION: stop
+    LOG: "Stopped PostgreSQL for minor version upgrade"
+
+  STEP UP2: Upgrade package (minor version) [linux]
+    PRIVILEGE: root
+    ACTION: apt-get install -y postgresql-16
+    VERIFY: psql --version | grep "16.3"
+    LOG: "Upgraded PostgreSQL to 16.3 (minor version)"
+
+  STEP UP3: Restart service [linux]
+    PRIVILEGE: root
+    ACTION:
+      SERVICE: postgresql
+      OPERATION: start
+    VERIFY: systemctl is-active postgresql
+    LOG: "Restarted PostgreSQL after minor upgrade"
+
+FROM_VERSION: 15.x
+// Major version upgrade: 15 → 16 requires pg_upgrade
+
+  STEP UP1: Install PostgreSQL 16 alongside 15 [linux]
+    PRIVILEGE: root
+    ACTION: apt-get install -y postgresql-16
+    VERIFY: test -f /usr/lib/postgresql/16/bin/postgres
+    LOG: "Installed PostgreSQL 16 for major version upgrade"
+
+  STEP UP2: Stop both clusters [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: pg_ctlcluster 16 main stop 2>/dev/null || true
+      RUN: pg_ctlcluster 15 main stop
+    LOG: "Stopped PostgreSQL 15 and 16 clusters for pg_upgrade"
+
+  STEP UP3: Run pg_upgrade [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: sudo -u postgres /usr/lib/postgresql/16/bin/pg_upgrade \
+             --old-datadir /var/lib/postgresql/15/main \
+             --new-datadir /var/lib/postgresql/16/main \
+             --old-bindir /usr/lib/postgresql/15/bin \
+             --new-bindir /usr/lib/postgresql/16/bin \
+             --old-options '-c config_file=/etc/postgresql/15/main/postgresql.conf' \
+             --new-options '-c config_file=/etc/postgresql/16/main/postgresql.conf'
+    VERIFY: test -f /var/lib/postgresql/16/main/PG_VERSION && cat /var/lib/postgresql/16/main/PG_VERSION | grep "16"
+    RECOVER: If pg_upgrade fails, PostgreSQL 15 is untouched and still startable. Run `pg_ctlcluster 15 main start` to restore service. Review pg_upgrade output for specific errors.
+    LOG: "Ran pg_upgrade: migrated data from PostgreSQL 15 to 16"
+
+  STEP UP4: Start PostgreSQL 16 [linux]
+    PRIVILEGE: root
+    ACTION:
+      RUN: pg_ctlcluster 16 main start
+      RUN: systemctl enable postgresql
+    VERIFY: pg_lsclusters | grep "^16 main.*online"
+    LOG: "Started PostgreSQL 16 cluster post-upgrade"
+
+  STEP UP5: Run post-upgrade analyze [linux]
+    PRIVILEGE: root
+    ACTION: sudo -u postgres /usr/lib/postgresql/16/bin/vacuumdb --all --analyze-in-stages
+    LOG: "Ran post-upgrade vacuumdb --analyze-in-stages (required after pg_upgrade)"
+
+  STEP UP6: Remove PostgreSQL 15 (after verification) [linux]
+    PRIVILEGE: root
+    PROMPT: "PostgreSQL 16 is running. Remove PostgreSQL 15 and its data directory?"
+    IF_CONFIRMED:
+      ACTION:
+        RUN: pg_dropcluster 15 main
+        RUN: apt-get remove -y postgresql-15
+    LOG: "Removed PostgreSQL 15 after successful upgrade to 16"
+
+---
+
+## UNINSTALL
+
+PROCESS_CHECK [linux]: postgres
+  ON_RUNNING: WARN "PostgreSQL service will be stopped."
+
+STEP U1: Stop and disable service [linux]
+  PRIVILEGE: root
+  ACTION:
+    SERVICE: postgresql
+    OPERATION: stop
+    RUN: systemctl disable postgresql
+  LOG: "Stopped and disabled PostgreSQL service"
+
+STEP U1: Stop service [windows]
+  PRIVILEGE: admin
+  ACTION:
+    SERVICE: postgresql-x64-16
+    OPERATION: stop
+  LOG: "Stopped postgresql-x64-16 service"
+
+STEP U2: Remove PostgreSQL package [linux]
+  PRIVILEGE: root
+  ACTION:
+    RUN: apt-get remove -y postgresql-16 postgresql-client-16 postgresql-contrib
+    RUN: apt-get autoremove -y
+  VERIFY: not (which postgres 2>/dev/null)
+  LOG: "Removed PostgreSQL 16 packages"
+
+STEP U2: Run EDB uninstaller [windows]
+  PRIVILEGE: admin
+  ACTION: "{{INSTALL_DIR}}\uninstall-postgresql.exe" --mode unattended --unattendedmodeui none
+  VERIFY: -not (Test-Path "{{INSTALL_DIR}}\bin\postgres.exe")
+  LOG: "Ran PostgreSQL uninstaller"
+
+STEP U3: Remove apt repository [linux]
+  PRIVILEGE: root
+  ACTION:
+    RUN: rm -f /etc/apt/sources.list.d/pgdg.list /usr/share/keyrings/postgresql-archive-keyring.gpg
+    RUN: apt-get update
+  LOG: "Removed PostgreSQL apt repository"
+
+STEP U4: Remove firewall rule
+  IF: {{ALLOW_REMOTE}} == "true"
+  PRIVILEGE: root
+  ACTION:
+    FIREWALL: PostgreSQL
+    OPERATION: remove
+  LOG: "Removed PostgreSQL firewall rule"
+
+STEP U5: Remove PATH entry [windows]
+  PRIVILEGE: admin
+  ACTION:
+    ENV_VAR: PATH
+    OPERATION: remove-segment
+    VALUE: {{INSTALL_DIR}}\bin
+    SCOPE: machine
+  LOG: "Removed PostgreSQL from system PATH"
+
+STEP U6: Remove registry entries [windows]
+  PRIVILEGE: admin
+  ACTION:
+    REGISTRY: HKLM:\SOFTWARE\PostgreSQL
+    OPERATION: delete-key
+    RECURSIVE: true
+  LOG: "Removed PostgreSQL registry entries"
+
+STEP U7: Remove data directory (optional)
+  PRIVILEGE: root
+  PROMPT: "Remove PostgreSQL data directory? ALL DATABASES WILL BE PERMANENTLY DELETED. This cannot be undone."
+  IF_CONFIRMED:
+    ACTION [linux]: rm -rf /var/lib/postgresql/16 /etc/postgresql/16
+    ACTION [macos]: rm -rf "{{PGDATA}}"
+    ACTION [windows]: Remove-Item "{{PGDATA}}" -Recurse -Force
+  IF_SILENT: skip
+  // NEVER remove data in silent mode without SILENT_VAR: REMOVE_DATA=true explicitly set
+  LOG: "Removed PostgreSQL data directory"
+
+STEP U8: Remove macOS launchd service [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: brew services stop postgresql@16
+    RUN: brew uninstall postgresql@16
+  LOG: "Removed postgresql@16 via Homebrew"
+
+---
+
+## VALIDATE
+
+CHECK: PostgreSQL version is correct
+  ACTION [linux]: psql --version
+  ACTION [macos]: psql --version
+  ACTION [windows]: & "{{INSTALL_DIR}}\bin\psql.exe" --version
+  EXPECT: output contains "16.3"
+  ON_FAIL: ABORT — wrong PostgreSQL version
+
+CHECK: Service is running and accepting connections
+  ACTION [linux]: sudo -u postgres psql -c "SELECT 1;" 2>/dev/null
+  ACTION [macos]: psql postgres -c "SELECT 1;" 2>/dev/null
+  ACTION [windows]: & "{{INSTALL_DIR}}\bin\psql.exe" -U {{PGUSER}} -c "SELECT 1;"
+  EXPECT: output contains "1 row"
+  ON_FAIL: ABORT — PostgreSQL is not accepting connections
+
+CHECK: Port is correct
+  ACTION [linux]: sudo -u postgres psql -c "SHOW port;"
+  EXPECT: output contains "{{PGPORT}}"
+  ON_FAIL: WARN — port mismatch; check postgresql.conf
+
+CHECK: Authentication method is scram-sha-256
+  ACTION [linux]: grep "scram-sha-256\|md5" /etc/postgresql/16/main/pg_hba.conf
+  EXPECT: output does not contain "md5"
+  ON_FAIL: WARN — legacy md5 authentication detected; recommend upgrading to scram-sha-256
+
+CHECK: No known critical CVEs in PostgreSQL 16.3
+  ACTION: Verify PostgreSQL 16.3 against NVD CVE database
+  EXPECT: no critical (CVSS 9.0+) unpatched CVEs
+  ON_FAIL: WARN — review CVE advisory; patch may be available
+
+---
+
+## SBOM
+
+SBOM_FORMAT: SPDX-2.3
+SBOM_NAMESPACE: https://www.postgresql.org/sbom/16.3
+
+SBOM_ENTRY: PostgreSQL
+  TYPE: application
+  VERSION: 16.3
+  LICENSE: PostgreSQL (MIT-like open source)
+  SUPPLIER: PostgreSQL Global Development Group
+  SOURCE_URL [linux/deb]: https://apt.postgresql.org/pub/repos/apt
+  SOURCE_URL [linux/rpm]: https://yum.postgresql.org
+  SOURCE_URL [macos]: https://formulae.brew.sh/formula/postgresql@16
+  SOURCE_URL [windows]: https://get.enterprisedb.com/postgresql/postgresql-16.3-1-windows-x64.exe
+  HASH [windows]: sha256:PLACEHOLDER_UPDATE_BEFORE_PRODUCTION
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=PostgreSQL+16.3
+  INSTALLED_PATH [linux]: /usr/lib/postgresql/16/bin/postgres
+  INSTALLED_PATH [macos]: /usr/local/opt/postgresql@16/bin/postgres
+  INSTALLED_PATH [windows]: {{INSTALL_DIR}}\bin\postgres.exe
+
+---
+
+## AUDIT
+
+LOG_FORMAT: jsonl
+LOG_DESTINATION [interactive]: {{ENV:HOME}}/.aispec/audit/postgresql-{{INSTALL_TIMESTAMP}}.audit.jsonl
+LOG_DESTINATION [silent]: {{ENV:AISPEC_AUDIT_DIR}}/postgresql-{{INSTALL_TIMESTAMP}}.audit.jsonl
+SIEM_WEBHOOK: {{ENV:AISPEC_SIEM_ENDPOINT}}
+SIEM_AUTH_HEADER: Authorization: Bearer {{SECRET:siem_token}}
+HASH_CHAIN: true
+
+---
+
+## DEPLOY
+
+EXIT_CODE: 0    SUCCESS
+EXIT_CODE: 1    FAILURE
+EXIT_CODE: 3    ALREADY_INSTALLED
+EXIT_CODE: 4    SPEC_INTEGRITY_FAIL
+EXIT_CODE: 5    DOWNLOAD_INTEGRITY_FAIL
+EXIT_CODE: 6    PRIVILEGE_DENIED
+EXIT_CODE: 7    PREREQUISITE_FAIL
+EXIT_CODE: 8    TRANSACTION_ROLLBACK
+EXIT_CODE: 9    VALIDATION_FAIL
+EXIT_CODE: 11   REPAIR_COMPLETE
+EXIT_CODE: 12   UPGRADE_COMPLETE
+EXIT_CODE: 13   UNINSTALL_COMPLETE
+EXIT_CODE: 3010 REBOOT_REQUIRED
+
+DETECTION [linux]:
+  METHOD: command
+  COMMAND: pg_lsclusters | grep "^16 "
+  EXPECTED: output contains "16"
+
+DETECTION [windows]:
+  METHOD: registry
+  KEY: HKLM:\SOFTWARE\PostgreSQL\Installations\postgresql-x64-16
+  VALUE: Version
+  EXPECTED: 16.3
+
+DETECTION [macos]:
+  METHOD: command
+  COMMAND: brew list postgresql@16 2>/dev/null
+  EXPECTED: exit code 0
+
+SILENT_INSTALL [linux]:
+  COMMAND: aispec-run postgresql.aispec --silent --vars /etc/aispec/postgresql.vars --audit-dir /var/log/aispec
+
+SILENT_INSTALL [windows]:
+  COMMAND: ai.exe execute postgresql.aispec --silent --vars "%ProgramData%\AISpec\postgresql.vars" --audit-dir "%ProgramData%\AISpec\Audit"
+
+INTUNE:
+  APP_TYPE: Win32
+  INSTALL_COMMAND: ai.exe execute postgresql.aispec --silent --vars "%ProgramData%\AISpec\postgresql.vars"
+  UNINSTALL_COMMAND: ai.exe execute postgresql.aispec --phase uninstall --silent
+  DETECTION_RULE_TYPE: Registry
+  DETECTION_RULE_KEY: HKEY_LOCAL_MACHINE\SOFTWARE\PostgreSQL\Installations\postgresql-x64-16
+  DETECTION_RULE_VALUE: Version
+  DETECTION_RULE_VALUE_DATA: 16.3
+  DETECTION_RULE_TYPE: String comparison equals
+
+PROXY_SUPPORT: true
+
+---
+
+## TROUBLESHOOT
+
+ISSUE: "Service fails to start — port already in use"
+  CHECK: What is using the port? `ss -tlnp | grep :{{PGPORT}}` (Linux) or `netstat -an | findstr :{{PGPORT}}` (Windows)
+  ACTION: Either stop the conflicting process, or re-run this spec with a different PGPORT value.
+
+ISSUE: "pg_upgrade fails with 'could not load library'"
+  CHECK: Extension libraries from PostgreSQL 15 may not be compatible with 16.
+  ACTION: Run `pg_upgrade --check` first (dry run). Review which extensions need upgrading. Common culprit: PostGIS, TimescaleDB — upgrade those extensions first.
+
+ISSUE: "Cannot connect remotely — connection refused"
+  CHECK: 1) Is listen_addresses set to '*' in postgresql.conf? 2) Is pg_hba.conf allowing remote IPs? 3) Is the firewall rule in place?
+  ACTION: Run `SHOW listen_addresses;` from a local psql session. Check `pg_hba.conf` for a matching host entry. Verify firewall with `ufw status` or `firewall-cmd --list-all`.
+
+ISSUE: "FATAL: password authentication failed for user postgres"
+  CHECK: The superuser password set during install.
+  ACTION: Reset via: `sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'newpassword';"` — requires local (peer) access which works without a password on Linux.
+
+ISSUE: "Data directory has wrong permissions"
+  CHECK: PostgreSQL requires the data directory to be owned by the postgres OS user with mode 700.
+  ACTION: `chown -R postgres:postgres {{PGDATA}} && chmod 700 {{PGDATA}}`
+
+---
+
+## AI_NOTES
+
+- PostgreSQL major version upgrades (15→16) require pg_upgrade and are significantly more complex than minor upgrades. Always confirm with the user that they understand data migration is involved before proceeding.
+- The superuser password is collected via {{SECRET:pg_superuser_password}} and MUST NOT appear in any log, config file, or audit entry. Use [REDACTED] in all log references to this value.
+- On Debian/Ubuntu, the package manager creates and starts a default cluster automatically. On RHEL/Fedora, initdb must be run manually (Step 3 handles this).
+- scram-sha-256 is mandatory for all new pg_hba.conf entries. Never add md5 entries — it is cryptographically weak and disabled by default in PostgreSQL 17+.
+- If the user is upgrading a production database, strongly recommend taking a pg_dump backup before beginning the upgrade phase, even though pg_upgrade preserves data. Document this clearly before asking for confirmation.
+- On macOS with Apple Silicon, Homebrew installs to /opt/homebrew rather than /usr/local. The spec uses the generic binary name; the AI should detect the actual path and substitute accordingly.

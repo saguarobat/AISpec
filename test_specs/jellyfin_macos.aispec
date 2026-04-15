@@ -1,0 +1,181 @@
+## IDENTITY
+NAME: jellyfin-macos
+DISPLAY_NAME: Jellyfin Media Server
+VERSION: 10.11.8
+SPEC_VERSION: 0.3
+PLATFORMS: macos
+PUBLISHER: jellyfin
+PRODUCT_CODE: jellyfin-macos-10.11.8
+UPGRADE_CODE: jellyfin-macos
+LIFECYCLE_PHASES: install, repair, uninstall
+MIN_CONFORMANCE: Basic
+
+---
+
+## SECURITY
+PRIVILEGE_SUMMARY: Homebrew cask install requires user-level brew. No admin required.
+
+---
+
+## NETWORK
+https://jellyfin.org: Jellyfin project homepage and download source
+https://github.com/Homebrew/homebrew-cask: Homebrew cask formula source
+https://formulae.brew.sh: Homebrew formula metadata
+
+---
+
+## VARIABLES
+VARIABLE: {{MEDIA_PATH}}
+  DESCRIPTION: Path to your music/media library folder
+  DEFAULT: /Volumes/AI/media/music/live-concerts/phish
+  SILENT_VAR: JELLYFIN_MEDIA_PATH
+
+VARIABLE: {{JELLYFIN_PORT}}
+  DESCRIPTION: Port Jellyfin will listen on
+  DEFAULT: 8096
+  SILENT_VAR: JELLYFIN_PORT
+
+---
+
+## DETECT
+CHECK: Is Jellyfin app already installed?
+  ACTION: test -d "/Applications/Jellyfin.app"
+  IF_TRUE: INSTALLED_CURRENT
+  IF_FALSE: NOT_INSTALLED
+
+---
+
+## INSTALL
+
+STEP 1: Verify Homebrew is available [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: brew --version
+  VERIFY: brew --version returns 0
+  RECOVER: Homebrew is required. Install it from https://brew.sh then re-run this spec.
+  ON_FAIL: abort
+
+STEP 2: Install Jellyfin via Homebrew cask [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: brew install --cask jellyfin
+  VERIFY: test -d "/Applications/Jellyfin.app"
+  RECOVER: Try running `brew update` then retry. If the cask is unavailable, download from https://jellyfin.org/downloads.
+  ROLLBACK_ACTION: brew uninstall --cask jellyfin --force 2>/dev/null || true
+
+STEP 3: Launch Jellyfin for the first time [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: open -a Jellyfin
+  VERIFY: sleep 5 && curl -s http://localhost:{{JELLYFIN_PORT}}/health | grep -q "Healthy"
+  RECOVER: Jellyfin may need a moment to start. Wait 15 seconds and check http://localhost:{{JELLYFIN_PORT}} in your browser.
+  ON_FAIL: continue
+
+STEP 4: Confirm Jellyfin is responding [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: sleep 8 && curl -sf http://localhost:{{JELLYFIN_PORT}}/health
+  VERIFY: curl -sf http://localhost:{{JELLYFIN_PORT}}/health returns Healthy
+  RECOVER: Open Jellyfin.app manually from /Applications and wait for it to finish starting.
+  ON_FAIL: continue
+
+---
+
+## CONFIGURE
+
+STEP 1: Print setup instructions [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: echo "Jellyfin is running at http://localhost:{{JELLYFIN_PORT}}"
+    RUN: echo "Open that URL in your browser to complete first-run setup."
+    RUN: echo "When prompted for a media library, add: {{MEDIA_PATH}}"
+    RUN: echo "Set library type to: Music"
+
+---
+
+## REPAIR
+
+CHECK R1: Jellyfin app exists [macos]
+  ACTION: test -d "/Applications/Jellyfin.app"
+  ON_FAIL: RESTORE R1
+
+CHECK R2: Jellyfin is responding on port {{JELLYFIN_PORT}} [macos]
+  ACTION: curl -sf http://localhost:{{JELLYFIN_PORT}}/health
+  ON_FAIL: RESTORE R2
+
+RESTORE R1: Reinstall Jellyfin cask [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: brew reinstall --cask jellyfin
+
+RESTORE R2: Restart Jellyfin [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: pkill -f Jellyfin 2>/dev/null || true
+    RUN: sleep 2
+    RUN: open -a Jellyfin
+
+---
+
+## UNINSTALL
+
+STEP U1: Quit Jellyfin if running [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: osascript -e 'quit app "Jellyfin"' 2>/dev/null || pkill -f Jellyfin 2>/dev/null || true
+
+STEP U2: Uninstall via Homebrew cask [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: brew uninstall --cask jellyfin
+  VERIFY: test ! -d "/Applications/Jellyfin.app"
+  RECOVER: Manually drag Jellyfin.app to the Trash if brew uninstall fails.
+
+STEP U3: Remove Jellyfin data (optional) [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: rm -rf "$HOME/Library/Application Support/Jellyfin" 2>/dev/null || true
+    RUN: rm -rf "$HOME/.config/jellyfin" 2>/dev/null || true
+
+---
+
+## VALIDATE
+
+STEP 1: Jellyfin health check [macos]
+  PRIVILEGE: user
+  ACTION:
+    RUN: curl -sf http://localhost:{{JELLYFIN_PORT}}/health
+  VERIFY: response contains Healthy
+
+---
+
+## TROUBLESHOOT
+
+ISSUE: Jellyfin won't start after install
+  CAUSE: First launch can take 30-60 seconds while it initializes the database.
+  FIX: Wait a full minute, then open http://localhost:8096 in Safari.
+
+ISSUE: Port 8096 already in use
+  CAUSE: Another service is using port 8096.
+  FIX: Run `lsof -i :8096` to find the conflicting process. Change Jellyfin's
+       port in its dashboard under Admin > Networking.
+
+ISSUE: brew install fails with "already installed"
+  CAUSE: A partial install exists.
+  FIX: Run `brew uninstall --cask jellyfin --force` then retry.
+
+ISSUE: Media library shows no files
+  CAUSE: Jellyfin needs permission to access the folder.
+  FIX: Go to System Settings > Privacy & Security > Files and Folders and
+       grant Jellyfin access to your media drive.
+
+---
+
+## AI_NOTES
+After install completes, tell the user:
+1. Jellyfin is running at http://localhost:8096
+2. They need to open that URL in a browser to finish first-run setup (create admin account, add media library)
+3. For the media library: choose type "Music", path is {{MEDIA_PATH}}
+4. For the Glide iOS app, enter http://192.168.1.144:8096 as the LAN IP
+5. Jellyfin starts automatically when the Mac starts (the app stays in the menu bar)
+If any step failed with ON_FAIL: continue, mention it but don't alarm the user — Jellyfin may just need a moment to start.

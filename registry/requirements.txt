@@ -1,0 +1,12 @@
+# AISpec Registry — Python dependencies
+#
+# Pin major versions for reproducibility; minor/patch updates are safe.
+# Install with: pip install -r requirements.txt
+
+fastapi>=0.111.0,<1.0.0          # Web framework + OpenAPI docs
+uvicorn[standard]>=0.29.0,<1.0.0 # ASGI server (includes websockets + watchfiles)
+anthropic>=0.28.0,<1.0.0         # Anthropic Python SDK (Claude API client)
+PyJWT>=2.8.0,<3.0.0              # JWT encode/decode (HS256)
+SQLAlchemy>=2.0.0,<3.0.0         # ORM — SQLite by default, Postgres-compatible
+python-multipart>=0.0.9,<1.0.0   # Required by FastAPI for multipart/form-data uploads
+pydantic[email]>=2.0.0,<3.0.0    # Request/response validation + EmailStr support

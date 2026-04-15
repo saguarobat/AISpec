@@ -1,0 +1,303 @@
+## IDENTITY
+
+NAME: Visual Studio Code
+VERSION: Latest stable
+DESCRIPTION: Installs VS Code, configures extensions, and applies basic editor settings
+AUTHOR: AISpec Working Group
+HOMEPAGE: https://code.visualstudio.com
+PLATFORMS: windows, macos, linux
+
+## VARIABLES
+
+VARIABLE EXTENSIONS
+  PROMPT: "List the VS Code extension IDs you want installed, space-separated (e.g. ms-python.python esbenp.prettier-vscode dbaeumer.vscode-eslint). Leave blank to skip."
+  DEFAULT: esbenp.prettier-vscode
+
+VARIABLE DEFAULT_FORMATTER
+  PROMPT: "Which formatter should VS Code use by default? Enter an extension ID, or leave blank to skip. (e.g. esbenp.prettier-vscode)"
+  DEFAULT: (blank = skip)
+
+VARIABLE INSTALL_DIR
+  PROMPT: "Where should VS Code be installed? Leave blank for the system default."
+  DEFAULT: (blank = default)
+
+## PREREQUISITES
+
+REQUIRE: Internet connection
+  CHECK [macos,linux]: curl -s --head https://code.visualstudio.com | head -1
+  CHECK [windows]: Invoke-WebRequest -Uri https://code.visualstudio.com -UseBasicParsing | Select-Object StatusCode
+  EXPECT: HTTP 200
+  INSTALL: Connect to the internet and retry
+  VERIFY: Same check
+
+REQUIRE: winget 1.4+ [windows]
+  CHECK: winget --version
+  EXPECT: output contains "v1." at version 1.4 or higher
+  INSTALL: Update App Installer from the Microsoft Store, or download winget from https://github.com/microsoft/winget-cli/releases
+  VERIFY: winget --version
+
+REQUIRE: Homebrew [macos]
+  CHECK: which brew
+  EXPECT: a file path
+  INSTALL: See homebrew.aispec for full install instructions, or run: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  VERIFY: brew --version
+
+## INSTALL
+
+// ─── macOS ───────────────────────────────────────────────────────────────────
+
+STEP 1: Install VS Code [macos]
+  ACTION: brew install --cask visual-studio-code
+  VERIFY: ls /Applications/Visual\ Studio\ Code.app
+  RECOVER: See TROUBLESHOOT — "brew cask install fails"
+
+// ─── Linux (Debian/Ubuntu) ───────────────────────────────────────────────────
+
+STEP 1: Add Microsoft GPG key and repository [linux]
+  ACTION:
+    ```
+    wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor > /tmp/packages.microsoft.gpg
+    sudo install -D -o root -g root -m 644 /tmp/packages.microsoft.gpg /etc/apt/keyrings/packages.microsoft.gpg
+    echo "deb [arch=amd64,arm64,armhf signed-by=/etc/apt/keyrings/packages.microsoft.gpg] https://packages.microsoft.com/repos/code stable main" | sudo tee /etc/apt/sources.list.d/vscode.list
+    rm /tmp/packages.microsoft.gpg
+    ```
+  VERIFY: cat /etc/apt/sources.list.d/vscode.list | grep "packages.microsoft.com"
+  RECOVER: If wget fails, use curl: curl -sS https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor | sudo tee /etc/apt/keyrings/packages.microsoft.gpg > /dev/null
+
+STEP 2: Install VS Code [linux]
+  ACTION: sudo apt-get update && sudo apt-get install -y code
+  VERIFY: which code && code --version
+  RECOVER: See TROUBLESHOOT — "apt-get install code fails"
+
+// ─── Windows ─────────────────────────────────────────────────────────────────
+
+STEP 1: Install VS Code [windows]
+  ACTION: winget install Microsoft.VisualStudioCode --accept-source-agreements --accept-package-agreements
+  VERIFY: code --version
+  RECOVER: See TROUBLESHOOT — "winget install fails" or download directly from https://code.visualstudio.com/Download
+
+// ─── All platforms: PATH setup ────────────────────────────────────────────────
+
+STEP 3: Verify `code` CLI is in PATH
+  ACTION: code --version
+  VERIFY: output is a version string like "1.9x.x"
+  RECOVER: See TROUBLESHOOT — "code command not found"
+
+// ─── Extensions ───────────────────────────────────────────────────────────────
+
+STEP 4: Install extensions
+  IF: {{EXTENSIONS}} is not blank
+  THEN ACTION:
+    // Install each extension ID in {{EXTENSIONS}} — run one command per extension
+    // Example for space-separated list: for ext in {{EXTENSIONS}}; do code --install-extension $ext; done
+    ```
+    for ext in {{EXTENSIONS}}; do
+      code --install-extension "$ext" --force
+    done
+    ```
+  THEN ACTION [windows]:
+    ```
+    $extensions = "{{EXTENSIONS}}" -split " "
+    foreach ($ext in $extensions) {
+      code --install-extension $ext --force
+    }
+    ```
+  VERIFY: code --list-extensions | grep -c "." returns a number greater than 0
+  RECOVER: See TROUBLESHOOT — "extension install fails"
+
+STEP 5: Apply editor settings
+  ACTION: Open VS Code settings JSON
+    [macos]: code "$HOME/Library/Application Support/Code/User/settings.json"
+    [linux]: code "$HOME/.config/Code/User/settings.json"
+    [windows]: code "$env:APPDATA\Code\User\settings.json"
+  ACTION: Merge in the following base settings (preserve any existing settings):
+    ```json
+    {
+      "editor.formatOnSave": true,
+      "editor.tabSize": 2,
+      "editor.detectIndentation": true,
+      "editor.wordWrap": "on",
+      "files.autoSave": "onFocusChange",
+      "terminal.integrated.defaultProfile.osx": "zsh",
+      "workbench.startupEditor": "none"
+    }
+    ```
+  // If DEFAULT_FORMATTER is set, also add:
+  IF: {{DEFAULT_FORMATTER}} is not blank
+  THEN ACTION: Add to settings.json:
+    ```json
+    {
+      "editor.defaultFormatter": "{{DEFAULT_FORMATTER}}"
+    }
+    ```
+  VERIFY: code --command workbench.action.openSettings returns Settings UI without error
+  RECOVER: See TROUBLESHOOT — "settings.json parse error"
+
+## CONFIGURE
+
+CONFIG: User Settings (settings.json)
+  LOCATION [macos]: ~/Library/Application Support/Code/User/settings.json
+  LOCATION [linux]: ~/.config/Code/User/settings.json
+  LOCATION [windows]: %APPDATA%\Code\User\settings.json
+  // These can also be edited via Code → Preferences → Settings → Open Settings (JSON)
+  FIELD editor.formatOnSave: true
+  FIELD editor.tabSize: 2
+  FIELD editor.wordWrap: "on"
+  FIELD editor.defaultFormatter: {{DEFAULT_FORMATTER}}
+  FIELD files.autoSave: "onFocusChange"
+
+CONFIG: Keybindings (optional)
+  LOCATION: Same directory as settings.json — keybindings.json
+  // Open via: Code → Preferences → Keyboard Shortcuts → Open Keyboard Shortcuts (JSON)
+  ACTION: Leave at defaults unless user requests specific keybinding changes
+
+CONFIG: Workspace settings (optional, per-project)
+  LOCATION: .vscode/settings.json in the project root
+  // These override user settings for a specific project
+  // AI: create this file if the user asks for project-specific configuration
+
+CONFIG: Sync settings across devices (optional)
+  LOCATION: VS Code → Accounts → Turn on Settings Sync
+  ACTION: Sign in with GitHub or Microsoft account
+  ACTION: Select what to sync: Settings, Keybindings, Extensions, UI State, Snippets
+  VERIFY: Settings Sync status shows "On" in the bottom-left account icon
+
+## UPDATE
+
+STEP 1: Update VS Code [macos]
+  ACTION: brew upgrade --cask visual-studio-code
+  VERIFY: code --version
+
+STEP 1: Update VS Code [linux]
+  ACTION: sudo apt-get update && sudo apt-get upgrade code
+  VERIFY: code --version
+
+STEP 1: Update VS Code [windows]
+  ACTION: winget upgrade Microsoft.VisualStudioCode
+  VERIFY: code --version
+
+STEP 2: Update extensions (all platforms)
+  ACTION: code --update-extensions 2>/dev/null || true
+  // VS Code also auto-updates extensions by default
+  VERIFY: VS Code shows no extension update notifications
+
+## UNINSTALL
+
+STEP 1: Remove VS Code application [macos]
+  ACTION: brew uninstall --cask visual-studio-code
+
+STEP 1: Remove VS Code application [linux]
+  ACTION: sudo apt-get remove --purge code && sudo apt-get autoremove
+
+STEP 1: Remove VS Code application [windows]
+  ACTION: winget uninstall Microsoft.VisualStudioCode
+
+STEP 2: Remove user data and settings (optional — confirm with user before running)
+  ACTION [macos]: rm -rf "$HOME/Library/Application Support/Code" "$HOME/.vscode"
+  ACTION [linux]: rm -rf "$HOME/.config/Code" "$HOME/.vscode"
+  ACTION [windows]: Remove-Item -Recurse -Force "$env:APPDATA\Code", "$env:USERPROFILE\.vscode"
+
+## TROUBLESHOOT
+
+PROBLEM: code command not found after install
+  CHECK [macos]: Did VS Code install to /Applications?
+    YES →
+      CAUSE: The `code` CLI is bundled in VS Code but must be installed to PATH from within VS Code
+      FIX: Open VS Code manually (from /Applications or Spotlight)
+           Press Cmd+Shift+P → type "shell command" → select "Shell Command: Install 'code' command in PATH"
+      VERIFY: Open a new terminal and run `code --version`
+    NO →
+      FIX: Reinstall via `brew install --cask visual-studio-code`
+  CHECK [linux]: Does `which code` return nothing?
+    YES →
+      CAUSE: The apt repository step may not have completed, or PATH is not updated
+      FIX: Run `sudo apt-get update && sudo apt-get install -y code`
+      FIX: Ensure /usr/bin is in PATH: echo $PATH
+      VERIFY: which code
+  CHECK [windows]: Does `code --version` in PowerShell return "not recognized"?
+    YES →
+      CAUSE: VS Code installer did not add to PATH, or terminal session predates the install
+      FIX: Close and reopen PowerShell or Command Prompt
+      FIX: If still missing, add manually:
+        $vscodePath = "$env:LOCALAPPDATA\Programs\Microsoft VS Code\bin"
+        [Environment]::SetEnvironmentVariable("PATH", $env:PATH + ";$vscodePath", "User")
+      VERIFY: Open new PowerShell → code --version
+
+PROBLEM: Extension install fails
+  CHECK: Does the error say "Extension 'X' not found"?
+    YES →
+      CAUSE: Extension ID is wrong or extension was removed from the Marketplace
+      FIX: Search the extension at https://marketplace.visualstudio.com and verify the ID
+      FIX: IDs are case-sensitive — verify exact casing (e.g. esbenp.prettier-vscode not Esbenp.Prettier-VSCode)
+  CHECK: Does the error say "Unable to install extension... certificate" or SSL error?
+    YES →
+      CAUSE: Corporate proxy or certificate interception
+      FIX: Set VS Code proxy settings: code --proxy-server=http://your-proxy:port
+      FIX: Or in settings.json: "http.proxy": "http://your-proxy:port", "http.proxyStrictSSL": false
+  CHECK: Does the extension install but not appear or activate?
+    YES →
+      CAUSE: VS Code needs a reload after extension install
+      FIX: Press Cmd+Shift+P (Mac) or Ctrl+Shift+P (Win/Linux) → "Developer: Reload Window"
+      VERIFY: Check Extensions panel — installed extension should show with a check mark
+
+PROBLEM: settings.json parse error
+  CAUSE: Invalid JSON — trailing commas, missing quotes, or mismatched braces
+  FIX: Open settings.json in VS Code — it will highlight JSON syntax errors
+  FIX: Use a JSON validator if VS Code itself won't open: jsonlint.com or `python3 -m json.tool settings.json`
+  FIX: If file is corrupt beyond repair:
+    Rename the bad file: mv settings.json settings.json.bak
+    VS Code will create a fresh settings.json on next launch
+    Re-apply desired settings from the backup
+
+PROBLEM: brew cask install fails [macos]
+  CHECK: Error says "It seems there is already an App at '/Applications/Visual Studio Code.app'"?
+    YES →
+      CAUSE: VS Code was previously installed by downloading the .zip directly from the website
+      FIX: brew install --cask visual-studio-code --force
+      FIX: Or move existing VS Code.app to Trash first, then retry
+    NO →
+      CHECK: Error mentions Gatekeeper or "damaged and can't be opened"?
+        YES →
+          CAUSE: macOS security attribute on downloaded app
+          FIX: xattr -d com.apple.quarantine /Applications/Visual\ Studio\ Code.app
+          FIX: Or go to System Settings → Privacy & Security → allow VS Code to open
+
+PROBLEM: VS Code opens but is very slow or hangs on startup
+  CHECK: Are there many extensions installed?
+    YES →
+      FIX: Disable all extensions and re-enable one by one to find the culprit:
+        code --disable-extensions
+      FIX: Run `code --status` in terminal to see running processes
+  CHECK: Is this a remote machine or VM?
+    YES →
+      FIX: Use the Remote Development extension pack instead of running VS Code natively
+      FIX: On low-RAM machines (<2GB), VS Code may be impractical — consider using a lighter editor (nano, micro, Helix)
+
+PROBLEM: VS Code can't find interpreter (Python, Node, etc.)
+  CAUSE: The language extension found VS Code but not the runtime in PATH
+  FIX [python]: Press Ctrl+Shift+P → "Python: Select Interpreter" → choose the correct Python path
+  FIX [node]: Ensure Node.js is in PATH (see nodejs.aispec TROUBLESHOOT section)
+  FIX [any]: Code → Preferences → Settings → search "python.pythonPath" or "[language].path" — set manually
+
+PROBLEM: winget install fails with "No applicable upgrade found" [windows]
+  CHECK: Is VS Code already installed?
+    YES →
+      CAUSE: VS Code is up to date or installed outside winget
+      FIX: Run `code --version` to confirm it's working — no action needed
+    NO →
+      CAUSE: winget source is stale
+      FIX: winget source update && winget install Microsoft.VisualStudioCode
+
+## AI_NOTES
+
+- Collect EXTENSIONS and DEFAULT_FORMATTER before starting — both can be blank, which is valid
+- If EXTENSIONS contains spaces inside an extension name (which is invalid), flag this to the user — extension IDs never contain spaces
+- On macOS, Step 1 installs the app; the `code` CLI must be separately registered via CMD+Shift+P if Homebrew does not do it automatically — Homebrew's cask usually handles this, but verify
+- On Linux, these instructions target Debian/Ubuntu (apt). For RPM-based distros:
+    sudo rpm --import https://packages.microsoft.com/keys/microsoft.asc
+    sudo sh -c 'echo -e "[code]\nname=Visual Studio Code\nbaseurl=https://packages.microsoft.com/yumrepos/vscode\nenabled=1\ngpgcheck=1\ngpgkey=https://packages.microsoft.com/keys/microsoft.asc" > /etc/yum.repos.d/vscode.repo'
+    sudo dnf install code
+- The settings.json merge in Step 5 should be additive — do not overwrite keys the user already has set
+- If the user mentions "Settings Sync", they want cross-device syncing — point them to the Configure section
+- VS Code auto-updates itself by default on Windows and macOS — no scheduled update task needed
+- If the user is setting up a development environment for a specific language, ask if they want the canonical extension for that language (e.g. ms-python.python for Python, golang.go for Go) and add it to EXTENSIONS

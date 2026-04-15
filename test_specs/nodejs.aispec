@@ -1,0 +1,444 @@
+## IDENTITY
+
+NAME: Node.js LTS
+VERSION: 22.14.0 LTS (Jod)
+SPEC_VERSION: 0.2
+DESCRIPTION: JavaScript runtime built on V8 — installs the current LTS release with npm
+AUTHOR: AISpec Working Group
+AUTHOR_EMAIL: specs@aispec.dev
+HOMEPAGE: https://nodejs.org
+PLATFORMS: windows, macos, linux
+MIN_AI_VERSION: 0.2
+DEPLOY_MODE: interactive
+SPEC_HASH: sha256:REPLACE_WITH_ACTUAL_HASH_AFTER_FINALIZING
+
+## SECURITY
+
+SPEC_SIGNING_KEY: (set when spec is signed by publishing authority)
+DOWNLOAD_POLICY: all-downloads-verified
+
+PRIVILEGE_SUMMARY:
+  - Steps requiring admin: INSTALL.2 (Windows), INSTALL.2 (Linux), INSTALL.3 (all)
+  - Steps requiring user: INSTALL.1 (download step, all platforms)
+  - Default privilege: user
+
+ALLOWED_PRIVILEGE_ESCALATION: sudo [macos,linux], UAC [windows]
+
+## NETWORK
+
+https://nodejs.org/dist/: Node.js official distribution server — installer downloads
+https://deb.nodesource.com/: NodeSource APT repository setup [linux/debian]
+https://rpm.nodesource.com/: NodeSource RPM repository setup [linux/rpm]
+https://formulae.brew.sh/: Homebrew formula metadata check [macos]
+https://winget.azureedge.net/: WinGet CDN — package manifest and download [windows]
+https://www.npmjs.com/: npm registry (post-install npm update only)
+
+## VARIABLES
+
+VARIABLE PROJECT_DIR
+  PROMPT: "Create a starter project directory? Enter a path or leave blank to skip."
+  DEFAULT: (blank = skip)
+  REQUIRED: false
+
+VARIABLE NPM_REGISTRY
+  PROMPT: "Use a custom npm registry? Enter URL or leave blank for default (https://registry.npmjs.org)."
+  DEFAULT: https://registry.npmjs.org
+  REQUIRED: false
+
+## AUDIT
+
+LOG_FORMAT: jsonl
+LOG_DESTINATION: {{ENV:HOME}}/.aispec/audit/nodejs-{{INSTALL_TIMESTAMP}}.audit.jsonl
+
+// SIEM_WEBHOOK: set AISPEC_SIEM_ENDPOINT environment variable to enable SIEM delivery
+SIEM_WEBHOOK: {{ENV:AISPEC_SIEM_ENDPOINT}}
+HASH_CHAIN: true
+
+## PREREQUISITES
+
+REQUIRE: Homebrew 4.0+ [macos]
+  CHECK: brew --version
+  EXPECT: output contains "Homebrew"
+  INSTALL [macos]: See homebrew.aispec — install Homebrew first
+  VERIFY [macos]: brew --version
+  OPTIONAL: false
+
+REQUIRE: winget [windows]
+  CHECK: winget --version
+  EXPECT: output contains "v"
+  INSTALL [windows]: winget is included in Windows 10 1709+. If missing, install App Installer from the Microsoft Store at https://apps.microsoft.com/store/detail/9NBLGGH4NNS1
+  VERIFY [windows]: winget --version
+
+REQUIRE: Xcode Command Line Tools [macos]
+  CHECK: xcode-select -p
+  EXPECT: output is a path ending in /CommandLineTools or /Xcode.app
+  INSTALL [macos]: xcode-select --install
+  VERIFY [macos]: xcode-select -p
+
+REQUIRE: curl [linux]
+  CHECK: which curl
+  EXPECT: a file path (not empty)
+  INSTALL [linux]:
+    PRIVILEGE: admin
+    ACTION: sudo apt-get install -y curl || sudo dnf install -y curl
+  VERIFY: curl --version
+
+## INSTALL
+
+// ─── All platforms: Download step uses DOWNLOAD/HASH blocks — never curl|bash ──
+
+// ─── macOS ───────────────────────────────────────────────────────────────────
+
+TRANSACTION: Install Node.js [macos]
+
+  STEP 1: Install Node.js via Homebrew [macos]
+    PRIVILEGE: admin
+    ACTION: brew install node@22
+    VERIFY: node --version | grep -E "^v22\."
+    RECOVER: If brew is not installed, run homebrew.aispec first. If formula fails, run `brew update` then retry.
+    ROLLBACK_ACTION: brew uninstall node@22 --force 2>/dev/null || true
+    LOG: "Installing Node.js 22 LTS via Homebrew"
+
+  STEP 2: Link Homebrew Node.js to PATH [macos]
+    PRIVILEGE: user
+    ACTION: brew link --overwrite node@22
+    VERIFY: which node && node --version
+    RECOVER: Run `echo 'export PATH="/opt/homebrew/opt/node@22/bin:$PATH"' >> ~/.zprofile && source ~/.zprofile` then retry VERIFY
+    ROLLBACK_ACTION: brew unlink node@22 2>/dev/null || true
+    LOG: "Linked node@22 into PATH"
+
+END_TRANSACTION
+
+// ─── Linux (Debian/Ubuntu) ───────────────────────────────────────────────────
+
+TRANSACTION: Install Node.js [linux]
+
+  STEP 1: Download NodeSource setup script [linux]
+    PRIVILEGE: user
+    ACTION:
+      DOWNLOAD: https://deb.nodesource.com/setup_22.x
+      DEST: {{TEMPDIR}}/nodesource_setup_22.sh
+      HASH: sha256:REPLACE_WITH_CURRENT_HASH_FROM_NODESOURCE
+      // Note: NodeSource publishes SHA-256 checksums at https://deb.nodesource.com/setup_22.x.sha256
+      // Spec maintainer must update this hash each time NodeSource releases a new setup script
+    VERIFY: test -f {{TEMPDIR}}/nodesource_setup_22.sh && test -s {{TEMPDIR}}/nodesource_setup_22.sh
+    RECOVER: Check network connectivity and proxy settings. Verify https://deb.nodesource.com/ is reachable.
+    ROLLBACK_ACTION: rm -f {{TEMPDIR}}/nodesource_setup_22.sh
+    LOG: "Downloaded NodeSource setup script for Node.js 22 LTS"
+
+  STEP 2: Register NodeSource APT repository [linux]
+    PRIVILEGE: admin
+    ACTION: sudo bash {{TEMPDIR}}/nodesource_setup_22.sh
+    // This step registers the NodeSource APT repository and GPG key — it does NOT install Node.js.
+    // The setup script is executed from a local temp file verified in Step 1, NOT piped from the internet.
+    VERIFY: test -f /etc/apt/sources.list.d/nodesource.list
+    RECOVER: Inspect {{TEMPDIR}}/nodesource_setup_22.sh for errors. On non-Debian systems, use the RPM path in AI_NOTES.
+    ROLLBACK_ACTION: sudo rm -f /etc/apt/sources.list.d/nodesource.list && sudo apt-get update -qq
+    LOG: "Registered NodeSource APT repository"
+
+  STEP 3: Install Node.js package [linux]
+    PRIVILEGE: admin
+    ACTION: sudo apt-get install -y nodejs
+    VERIFY: node --version | grep -E "^v22\." && npm --version
+    RECOVER: Run `sudo apt-get update` then retry. If GPG key error occurs, see TROUBLESHOOT.
+    ROLLBACK_ACTION: sudo apt-get remove --purge -y nodejs && sudo apt-get autoremove -y
+    LOG: "Installed Node.js 22 LTS via apt"
+
+END_TRANSACTION
+
+// ─── Linux (RPM-based: RHEL, Fedora, CentOS Stream) ──────────────────────────
+
+// Uncomment this TRANSACTION and comment the Debian TRANSACTION above for RPM systems
+
+// TRANSACTION: Install Node.js RPM [linux]
+//
+//   STEP 1: Download NodeSource RPM setup script [linux]
+//     PRIVILEGE: user
+//     ACTION:
+//       DOWNLOAD: https://rpm.nodesource.com/setup_22.x
+//       DEST: {{TEMPDIR}}/nodesource_setup_22_rpm.sh
+//       HASH: sha256:REPLACE_WITH_CURRENT_HASH_FROM_NODESOURCE_RPM
+//     VERIFY: test -f {{TEMPDIR}}/nodesource_setup_22_rpm.sh
+//     ROLLBACK_ACTION: rm -f {{TEMPDIR}}/nodesource_setup_22_rpm.sh
+//
+//   STEP 2: Register NodeSource RPM repository [linux]
+//     PRIVILEGE: admin
+//     ACTION: sudo bash {{TEMPDIR}}/nodesource_setup_22_rpm.sh
+//     VERIFY: test -f /etc/yum.repos.d/nodesource*.repo
+//     ROLLBACK_ACTION: sudo rm -f /etc/yum.repos.d/nodesource*.repo
+//
+//   STEP 3: Install Node.js package [linux]
+//     PRIVILEGE: admin
+//     ACTION: sudo dnf install -y nodejs
+//     VERIFY: node --version | grep -E "^v22\."
+//     ROLLBACK_ACTION: sudo dnf remove -y nodejs
+//
+// END_TRANSACTION
+
+// ─── Windows ─────────────────────────────────────────────────────────────────
+
+TRANSACTION: Install Node.js [windows]
+
+  STEP 1: Download Node.js LTS installer [windows]
+    PRIVILEGE: user
+    ACTION:
+      DOWNLOAD: https://nodejs.org/dist/v22.14.0/node-v22.14.0-x64.msi
+      DEST: {{TEMPDIR}}\node-v22.14.0-x64.msi
+      HASH: sha256:REPLACE_WITH_HASH_FROM_NODEJS_ORG_DIST
+      // Canonical hash source: https://nodejs.org/dist/v22.14.0/SHASUMS256.txt
+      SIGNATURE: Authenticode, subject="OpenJS Foundation", thumbprint=REPLACE_WITH_THUMBPRINT
+    VERIFY: Test-Path "{{TEMPDIR}}\node-v22.14.0-x64.msi"
+    RECOVER: Check proxy settings. Verify the installer hash against https://nodejs.org/dist/v22.14.0/SHASUMS256.txt
+    ROLLBACK_ACTION: Remove-Item "{{TEMPDIR}}\node-v22.14.0-x64.msi" -ErrorAction SilentlyContinue
+    LOG: "Downloaded and verified Node.js 22.14.0 x64 MSI"
+
+  STEP 2: Run Node.js MSI installer silently [windows]
+    PRIVILEGE: admin
+    ACTION: Start-Process msiexec.exe -ArgumentList "/i `"{{TEMPDIR}}\node-v22.14.0-x64.msi`" /qn /norestart ADDLOCAL=ALL" -Wait -PassThru | Select-Object -ExpandProperty ExitCode
+    VERIFY: node --version | Select-String "v22\."
+    RECOVER: Check Windows Event Log (Application) for MSI errors (Event ID 1033). Re-run with /l*v for verbose log.
+    ROLLBACK_ACTION: Start-Process msiexec.exe -ArgumentList "/x `"{{TEMPDIR}}\node-v22.14.0-x64.msi`" /qn /norestart" -Wait -ErrorAction SilentlyContinue
+    LOG: "Installed Node.js 22.14.0 LTS via MSI"
+
+  STEP 3: Verify PATH update [windows]
+    PRIVILEGE: user
+    ACTION: $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User"); node --version
+    VERIFY: node --version && npm --version
+    RECOVER: Close and reopen PowerShell/terminal to reload PATH. If still failing, see TROUBLESHOOT.
+    ROLLBACK_ACTION: (no action needed — PATH is reverted by MSI uninstall in Step 2 rollback)
+    LOG: "Verified Node.js and npm available in PATH"
+
+END_TRANSACTION
+
+// ─── All platforms ────────────────────────────────────────────────────────────
+
+STEP 3: Update npm to latest stable
+  PRIVILEGE: admin
+  ACTION [macos,linux]: sudo npm install -g npm@latest
+  ACTION [windows]: npm install -g npm@latest
+  VERIFY: npm --version
+  RECOVER: Skip this step if update fails — the bundled npm version is sufficient
+  ROLLBACK_ACTION: (skip — npm version does not affect Node.js functionality)
+  LOG: "Updated npm to latest stable"
+
+STEP 4: Create starter project directory
+  PRIVILEGE: user
+  IF: {{PROJECT_DIR}} is not blank
+  THEN ACTION [macos,linux]:
+    ```
+    mkdir -p "{{PROJECT_DIR}}"
+    cd "{{PROJECT_DIR}}"
+    npm init -y
+    ```
+  THEN ACTION [windows]:
+    ```
+    New-Item -ItemType Directory -Force "{{PROJECT_DIR}}"
+    Set-Location "{{PROJECT_DIR}}"
+    npm init -y
+    ```
+  VERIFY [macos,linux]: test -f "{{PROJECT_DIR}}/package.json"
+  VERIFY [windows]: Test-Path "{{PROJECT_DIR}}\package.json"
+  RECOVER: Check that {{PROJECT_DIR}} is a valid writable path
+  LOG: "Created starter project directory at {{PROJECT_DIR}}"
+
+## CONFIGURE
+
+CONFIG: npm global prefix — Linux non-root installs
+  LOCATION: ~/.npmrc
+  IF: running Linux and installed without sudo for global packages
+  THEN:
+    FIELD prefix: ~/.local
+    ACTION: npm config set prefix ~/.local
+    ACTION: echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile && source ~/.profile
+  VERIFY: npm config get prefix returns ~/.local
+
+CONFIG: npm registry — custom or private
+  LOCATION: ~/.npmrc
+  IF: {{NPM_REGISTRY}} is not https://registry.npmjs.org
+  THEN:
+    FIELD registry: {{NPM_REGISTRY}}
+    ACTION: npm config set registry {{NPM_REGISTRY}}
+  VERIFY: npm config get registry
+
+## VALIDATE
+
+CHECK: Node.js version is 22.x LTS
+  ACTION [macos,linux]: node --version | grep -E "^v22\."
+  ACTION [windows]: node --version | Select-String "v22\."
+  EXPECT: version string matches v22.x.x
+  ON_FAIL: ABORT — wrong Node.js version active; check for version conflicts
+
+CHECK: npm is functional
+  ACTION: npm --version
+  EXPECT: version string x.y.z
+  ON_FAIL: WARN — npm may need reinstall; Node.js itself is functional
+
+CHECK: Node.js binary is where expected
+  ACTION [macos]: which node
+  ACTION [linux]: which node
+  ACTION [windows]: where node
+  EXPECT: returns a file path (not empty)
+  ON_FAIL: ABORT — binary not in PATH; review PATH configuration
+
+## SBOM
+
+SBOM_FORMAT: SPDX-2.3
+SBOM_NAMESPACE: https://nodejs.org/sbom/nodejs-22.14.0
+
+SBOM_ENTRY: Node.js
+  TYPE: application
+  VERSION: 22.14.0
+  LICENSE: MIT
+  SUPPLIER: OpenJS Foundation
+  SOURCE_URL [windows]: https://nodejs.org/dist/v22.14.0/node-v22.14.0-x64.msi
+  SOURCE_URL [macos]: https://formulae.brew.sh/formula/node@22
+  SOURCE_URL [linux]: https://deb.nodesource.com/node_22.x
+  HASH [windows]: sha256:REPLACE_WITH_HASH_FROM_NODEJS_ORG_DIST
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=nodejs+22.14.0
+  INSTALLED_PATH [windows]: C:\Program Files\nodejs\node.exe
+  INSTALLED_PATH [macos]: /opt/homebrew/bin/node
+  INSTALLED_PATH [linux]: /usr/bin/node
+
+SBOM_ENTRY: npm
+  TYPE: runtime-dependency
+  VERSION: bundled with Node.js 22.14.0
+  LICENSE: Artistic-2.0
+  SUPPLIER: npm Inc / GitHub
+  SOURCE_URL: https://www.npmjs.com/package/npm
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=npm+cli
+  INSTALLED_PATH [windows]: C:\Program Files\nodejs\npm
+  INSTALLED_PATH [macos,linux]: $(npm root -g)/../bin/npm
+
+## UPDATE
+
+STEP 1: Check current version
+  ACTION: node --version && npm --version
+  LOG: "Pre-update version check"
+
+STEP 2: Update Node.js [macos]
+  PRIVILEGE: admin
+  ACTION: brew upgrade node@22
+  VERIFY: node --version
+  ROLLBACK_ACTION: brew switch node@22 $(brew list --versions node@22 | head -1 | awk '{print $2}')
+
+STEP 2: Update Node.js [linux]
+  PRIVILEGE: admin
+  ACTION: sudo apt-get update && sudo apt-get upgrade nodejs
+  VERIFY: node --version
+
+STEP 2: Update Node.js [windows]
+  // Download new MSI from nodejs.org, verify hash, then run — same pattern as INSTALL
+  ACTION: winget upgrade OpenJS.NodeJS.LTS
+  VERIFY: node --version
+
+STEP 3: Update npm (all platforms)
+  PRIVILEGE: admin
+  ACTION [macos,linux]: sudo npm install -g npm@latest
+  ACTION [windows]: npm install -g npm@latest
+  VERIFY: npm --version
+
+## UNINSTALL
+
+STEP 1: Remove Node.js [macos]
+  PRIVILEGE: admin
+  ACTION: brew uninstall node@22 --force
+
+STEP 1: Remove Node.js [linux]
+  PRIVILEGE: admin
+  ACTION: sudo apt-get remove --purge nodejs && sudo apt-get autoremove -y
+
+STEP 1: Remove Node.js [windows]
+  PRIVILEGE: admin
+  ACTION: Start-Process msiexec.exe -ArgumentList "/x {NODE_MSI_PRODUCT_CODE} /qn /norestart" -Wait
+  // Alternatively: winget uninstall OpenJS.NodeJS.LTS
+
+STEP 2: Remove npm cache and global packages [macos,linux]
+  PRIVILEGE: user
+  ACTION: rm -rf ~/.npm ~/.node_repl_history
+  ACTION: rm -rf "$(npm root -g 2>/dev/null)" 2>/dev/null || true
+
+STEP 2: Remove npm cache [windows]
+  PRIVILEGE: user
+  ACTION: Remove-Item -Recurse -Force "$env:APPDATA\npm" -ErrorAction SilentlyContinue
+  ACTION: Remove-Item -Recurse -Force "$env:APPDATA\npm-cache" -ErrorAction SilentlyContinue
+
+STEP 3: Remove downloaded artifacts
+  PRIVILEGE: user
+  ACTION [windows]: Remove-Item "{{TEMPDIR}}\node-v22*.msi" -ErrorAction SilentlyContinue
+  ACTION [macos,linux]: rm -f {{TEMPDIR}}/nodesource_setup_*.sh
+
+## TROUBLESHOOT
+
+PROBLEM: node or npm not found after install
+  CHECK: Did the install TRANSACTION complete without rollback?
+    NO → Re-run INSTALL section. Check audit log for the failing step.
+    YES →
+      CHECK [macos,linux]: Does `echo $PATH` contain the Node.js bin directory?
+        NO →
+          CAUSE: PATH was not updated in the current shell session
+          FIX: Run `source ~/.profile` or `source ~/.zshrc` (macOS default shell is zsh)
+          FIX: If that fails, close and reopen the terminal
+          FIX [macos]: If installed via Homebrew on Apple Silicon, add to PATH:
+            echo 'export PATH="/opt/homebrew/opt/node@22/bin:$PATH"' >> ~/.zprofile && source ~/.zprofile
+          VERIFY: which node
+        YES →
+          CAUSE: Binary is missing from expected location
+          FIX: Reinstall from INSTALL section
+      CHECK [windows]: Run `$env:PATH` in PowerShell — does it contain nodejs path?
+        NO →
+          CAUSE: MSI installer did not update PATH, or new terminal is needed
+          FIX: Close PowerShell, reopen, and try again
+          FIX: If still missing, add manually:
+            [Environment]::SetEnvironmentVariable("PATH", $env:PATH + ";C:\Program Files\nodejs", "Machine")
+          VERIFY: where node
+        YES →
+          CAUSE: PATH set but node binary missing
+          FIX: Reinstall from INSTALL section
+
+PROBLEM: TRANSACTION rolled back on Linux — NodeSource setup script hash mismatch
+  CAUSE: NodeSource periodically updates setup_22.x; the hash in this spec may be outdated
+  FIX: Download https://deb.nodesource.com/setup_22.x manually and compute SHA-256; update spec HASH field or contact spec maintainer
+  FIX: Alternatively, obtain a fresh copy of this spec from the publisher — the maintainer should have updated it
+
+PROBLEM: npm install -g fails with EACCES [linux,macos]
+  CAUSE: npm global prefix is owned by root
+  CHECK: Does `npm config get prefix` return /usr or /usr/local?
+    YES →
+      FIX: Change global prefix to user-owned directory:
+        mkdir -p ~/.local
+        npm config set prefix ~/.local
+        echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile && source ~/.profile
+      VERIFY: npm install -g npm@latest (runs without sudo)
+    NO →
+      FIX: Fix ownership:
+        sudo chown -R $(whoami) $(npm config get prefix)/{lib/node_modules,bin,share}
+      VERIFY: npm install -g npm@latest
+
+PROBLEM: Corporate proxy or SSL certificate errors
+  CAUSE: Corporate MITM proxy re-signs TLS certificates with internal CA
+  FIX: Set environment variables before running:
+    HTTPS_PROXY=http://proxy.corp.example.com:8080
+    AISPEC_PROXY_CACERT=/etc/ssl/certs/corp-ca.pem
+  FIX: After install, configure npm: npm config set cafile /etc/ssl/certs/corp-ca.pem
+  FIX (last resort): npm config set strict-ssl false — not recommended for production
+
+PROBLEM: Exit code 5 — download hash mismatch
+  CAUSE: Downloaded file does not match declared SHA-256 hash
+  CHECK: Is a proxy performing TLS inspection and rewriting content?
+    YES → See "Corporate proxy or SSL certificate errors" above
+    NO →
+      CAUSE: Spec hash may be outdated for this Node.js version
+      FIX: Verify expected hash at https://nodejs.org/dist/v22.14.0/SHASUMS256.txt
+      FIX: Update HASH field in spec or obtain an updated spec from the publisher
+
+## AI_NOTES
+
+- NEVER pipe downloads directly to a shell. This applies to all platforms and all setup scripts. The NodeSource setup script MUST be downloaded to a temp file, hash-verified, and only then executed via `sudo bash`. The old pattern `curl -fsSL ... | sudo -E bash -` is a spec violation under AISpec v0.2 and must never be used.
+- Before starting, show the user the NETWORK allowlist and the privilege summary from ## SECURITY.
+- Collect PROJECT_DIR before starting — if blank, skip Step 4 entirely; do not prompt again mid-install.
+- On Apple Silicon Macs (arm64), Homebrew installs to /opt/homebrew not /usr/local — PATH issues are the #1 support case. Always use `brew link --overwrite node@22`.
+- The NodeSource script hashes in this spec are placeholders marked REPLACE_WITH_*. A conformant executor MUST refuse to proceed until actual hashes are populated. Spec distributors must update these before publishing.
+- On Windows, the MSI installer will trigger UAC elevation. Inform the user this is expected and required. In enterprise SYSTEM context (Intune/SCCM), UAC is bypassed automatically.
+- If the TRANSACTION rolls back, report the failing step and audit log location to the user before exiting.
+- If PROJECT_DIR is provided, confirm the directory path with the user before creating it.
+- For multi-version management (nvm, nvm-windows), these are out of scope for this spec but well-documented at nvm-sh.github.io and github.com/coreybutler/nvm-windows.

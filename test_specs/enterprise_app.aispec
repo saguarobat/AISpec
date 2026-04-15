@@ -1,0 +1,855 @@
+## IDENTITY
+
+NAME: Meridian Enterprise Client
+VERSION: 5.3.2
+SPEC_VERSION: 0.2
+DESCRIPTION: Enterprise resource planning client — installs, configures, and registers the Meridian ERP desktop agent
+AUTHOR: Meridian Software Publishing Team
+AUTHOR_EMAIL: security@meridiansoftware.example.com
+HOMEPAGE: https://meridiansoftware.example.com
+PLATFORMS: windows, linux
+MIN_AI_VERSION: 0.2
+DEPLOY_MODE: silent
+SPEC_HASH: sha256:REPLACE_WITH_ACTUAL_HASH_AFTER_SIGNING
+
+// This spec is designed for enterprise mass deployment via Intune, Jamf, SCCM, or Ansible.
+// It demonstrates every AISpec v0.2 enterprise feature.
+// To use in interactive mode, change DEPLOY_MODE to interactive above.
+
+## SECURITY
+
+SPEC_SIGNING_KEY: 0xDEADBEEFCAFEBABE1234567890ABCDEF (GPG fingerprint)
+SPEC_SIGNATURE_FILE: meridian-client-5.3.2.aispec.sig
+SPEC_SIGNING_AUTHORITY: Meridian Software Code Signing CA — intermediate cert at https://pki.meridiansoftware.example.com/ca/signing-ca.crt
+
+PRIVILEGE_SUMMARY:
+  - Steps requiring user:   INSTALL.1 (download), INSTALL.2 (download)
+  - Steps requiring admin:  INSTALL.3 (run installer), INSTALL.4 (service), INSTALL.5 (config), INSTALL.6 (firewall)
+  - Steps requiring system: none
+  - Default privilege: user
+
+DOWNLOAD_POLICY: all-downloads-verified
+ALLOWED_PRIVILEGE_ESCALATION: sudo [linux], UAC [windows]
+
+## NETWORK
+
+https://dist.meridiansoftware.example.com: Primary download server — Meridian installer and dependencies
+https://dist2.meridiansoftware.example.com: Secondary/failover download mirror
+https://pki.meridiansoftware.example.com: Certificate authority — OCSP and CRL checks
+https://ocsp.meridiansoftware.example.com: OCSP responder for Authenticode/GPG signature verification
+https://updates.meridiansoftware.example.com: Version manifest and update channel
+https://{{MERIDIAN_SERVER}}: Target Meridian server — registration API call at step 6
+https://siem.corp.example.com/ingest: Audit log delivery to enterprise SIEM (optional — requires AISPEC_SIEM_ENDPOINT)
+
+// Offline bundle: when OFFLINE_BUNDLE is present, only the SIEM URL and registration URL are contacted.
+// Pre-approve these hosts on enterprise firewalls before deployment.
+
+## VARIABLES
+
+VARIABLE INSTALL_DIR
+  PROMPT: "Installation directory"
+  DEFAULT [windows]: C:\Program Files\Meridian\Client
+  DEFAULT [linux]: /opt/meridian/client
+  SILENT_VAR: INSTALL_DIR=C:\Program Files\Meridian\Client
+  REQUIRED: true
+
+VARIABLE MERIDIAN_SERVER
+  PROMPT: "Meridian server hostname or IP (e.g. meridian.corp.example.com)"
+  REQUIRED: true
+  // No DEFAULT — must be site-specific; silent mode aborts if missing
+
+VARIABLE MERIDIAN_PORT
+  PROMPT: "Meridian server port"
+  DEFAULT: 8443
+  SILENT_VAR: MERIDIAN_PORT=8443
+  REQUIRED: true
+
+VARIABLE DOMAIN_CHECK
+  PROMPT: "Skip Active Directory domain join check? (yes/no)"
+  DEFAULT: no
+  SILENT_VAR: DOMAIN_CHECK=no
+  REQUIRED: false
+
+VARIABLE SERVICE_ACCOUNT
+  PROMPT: "Windows service account to run Meridian agent (leave blank for LocalSystem)"
+  DEFAULT: (blank = LocalSystem)
+  REQUIRED: false
+
+VARIABLE PROXY_URL
+  PROMPT: "Corporate HTTP proxy URL (leave blank if none)"
+  DEFAULT: {{ENV:HTTPS_PROXY}}
+  REQUIRED: false
+
+VARIABLE PROXY_CACERT
+  PROMPT: "Path to corporate proxy CA certificate (leave blank if none)"
+  DEFAULT: {{ENV:AISPEC_PROXY_CACERT}}
+  REQUIRED: false
+
+## OFFLINE_BUNDLE
+
+BUNDLE_PATH: {{ENV:AISPEC_OFFLINE_BUNDLE_PATH}}
+// Set AISPEC_OFFLINE_BUNDLE_PATH to the directory containing pre-downloaded artifacts.
+// If not set, all downloads come from the NETWORK-declared URLs above.
+
+BUNDLE_HASH: sha256:REPLACE_WITH_BUNDLE_ARCHIVE_HASH
+
+MANIFEST:
+  meridian-client-5.3.2-win64.exe       sha256:REPLACE_WITH_HASH
+  meridian-client-5.3.2-linux-amd64.deb sha256:REPLACE_WITH_HASH
+  meridian-client-5.3.2-linux-arm64.deb sha256:REPLACE_WITH_HASH
+  vcredist_x64_2022.exe                 sha256:REPLACE_WITH_HASH
+  meridian-root-ca.crt                  sha256:REPLACE_WITH_HASH
+
+## PREREQUISITES
+
+REQUIRE: Active Directory domain join [windows]
+  IF: {{DOMAIN_CHECK}} is not "yes"
+  CHECK [windows]: (Get-WmiObject Win32_ComputerSystem).PartOfDomain
+  EXPECT: True
+  INSTALL [windows]: This check cannot be automated. The machine must be joined to the corporate domain before Meridian can be installed. Contact your IT administrator.
+  VERIFY [windows]: (Get-WmiObject Win32_ComputerSystem).PartOfDomain
+  OPTIONAL: false
+  // Skippable only via DOMAIN_CHECK=yes for non-domain lab deployments
+
+REQUIRE: Visual C++ Redistributable 2022 [windows]
+  CHECK [windows]: Get-ItemProperty HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Version
+  EXPECT: 14.30 or higher
+  INSTALL [windows]:
+    PRIVILEGE: admin
+    IF: offline bundle present AND vcredist_x64_2022.exe in bundle
+    THEN ACTION: USE {{OFFLINE:vcredist_x64_2022.exe}}
+    ELSE ACTION:
+      DOWNLOAD: https://dist.meridiansoftware.example.com/deps/vcredist_x64_2022.exe
+      DEST: {{TEMPDIR}}\vcredist_x64_2022.exe
+      HASH: sha256:REPLACE_WITH_HASH
+      SIGNATURE: Authenticode, subject="Microsoft Corporation"
+    RUN [windows]: Start-Process "{{TEMPDIR}}\vcredist_x64_2022.exe" -ArgumentList "/quiet /norestart" -Wait
+  VERIFY [windows]: Get-ItemProperty HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64 | Select-Object -ExpandProperty Version
+
+REQUIRE: libssl 3.x [linux]
+  CHECK [linux]: ldconfig -p | grep libssl.so.3
+  EXPECT: output contains libssl.so.3
+  INSTALL [linux]:
+    PRIVILEGE: admin
+    ACTION: sudo apt-get install -y libssl3 || sudo dnf install -y openssl-libs
+  VERIFY [linux]: ldconfig -p | grep libssl.so.3
+  OPTIONAL: false
+
+REQUIRE: systemd [linux]
+  CHECK [linux]: systemctl --version
+  EXPECT: output contains "systemd"
+  INSTALL [linux]: systemd is a required init system; non-systemd Linux is not supported by Meridian 5.x
+  OPTIONAL: false
+
+## AUDIT
+
+LOG_FORMAT: jsonl
+LOG_DESTINATION [windows]: C:\ProgramData\AISpec\Audit\meridian-5.3.2-{{INSTALL_TIMESTAMP}}.audit.jsonl
+LOG_DESTINATION [linux]: /var/log/aispec/meridian-5.3.2-{{INSTALL_TIMESTAMP}}.audit.jsonl
+
+SIEM_WEBHOOK: {{ENV:AISPEC_SIEM_ENDPOINT}}
+SIEM_AUTH_HEADER: Authorization: Bearer {{SECRET:siem_token}}
+
+HASH_CHAIN: true
+// SIEM delivery failure is non-fatal: log locally and continue.
+// Local write failure IS fatal: abort with exit code 1 if audit log cannot be written.
+
+## INSTALL
+
+// ─── Windows ─────────────────────────────────────────────────────────────────
+
+STEP 1: Download Meridian installer [windows]
+  PRIVILEGE: user
+  ACTION:
+    IF: offline bundle present AND meridian-client-5.3.2-win64.exe in bundle
+    THEN: USE {{OFFLINE:meridian-client-5.3.2-win64.exe}} AS {{TEMPDIR}}\meridian-installer.exe
+    ELSE:
+      DOWNLOAD: https://dist.meridiansoftware.example.com/releases/5.3.2/meridian-client-5.3.2-win64.exe
+      DEST: {{TEMPDIR}}\meridian-installer.exe
+      HASH: sha256:REPLACE_WITH_INSTALLER_HASH
+      SIGNATURE: Authenticode, subject="Meridian Software Inc", thumbprint=REPLACE_WITH_THUMBPRINT
+  VERIFY: Test-Path "{{TEMPDIR}}\meridian-installer.exe"
+  RECOVER: Check proxy settings (HTTPS_PROXY={{PROXY_URL}}). Verify dist.meridiansoftware.example.com is reachable.
+  ROLLBACK_ACTION: Remove-Item "{{TEMPDIR}}\meridian-installer.exe" -ErrorAction SilentlyContinue
+  LOG: "Downloaded and verified Meridian 5.3.2 Windows installer"
+
+STEP 2: Download Meridian root CA certificate [windows]
+  PRIVILEGE: user
+  ACTION:
+    IF: offline bundle present AND meridian-root-ca.crt in bundle
+    THEN: USE {{OFFLINE:meridian-root-ca.crt}} AS {{TEMPDIR}}\meridian-root-ca.crt
+    ELSE:
+      DOWNLOAD: https://pki.meridiansoftware.example.com/ca/meridian-root-ca.crt
+      DEST: {{TEMPDIR}}\meridian-root-ca.crt
+      HASH: sha256:REPLACE_WITH_CA_CERT_HASH
+  VERIFY: Test-Path "{{TEMPDIR}}\meridian-root-ca.crt"
+  RECOVER: Obtain the CA cert from your IT team and place it at {{TEMPDIR}}\meridian-root-ca.crt
+  ROLLBACK_ACTION: Remove-Item "{{TEMPDIR}}\meridian-root-ca.crt" -ErrorAction SilentlyContinue
+  LOG: "Downloaded Meridian root CA certificate"
+
+TRANSACTION: Install Meridian Core [windows]
+
+  STEP 3: Install Meridian client silently [windows]
+    PRIVILEGE: admin
+    ACTION: Start-Process -FilePath "{{TEMPDIR}}\meridian-installer.exe" -ArgumentList "/S /D=`"{{INSTALL_DIR}}`" /SERVER={{MERIDIAN_SERVER}} /PORT={{MERIDIAN_PORT}}" -Wait
+    VERIFY: Test-Path "{{INSTALL_DIR}}\meridian.exe"
+    RECOVER: Check Windows Event Log → Application for installer errors (Event ID 1033/1034). Ensure target directory is writable.
+    ROLLBACK_ACTION: Start-Process -FilePath "{{INSTALL_DIR}}\uninstall.exe" -ArgumentList "/S" -Wait -ErrorAction SilentlyContinue; Remove-Item -Recurse -Force "{{INSTALL_DIR}}" -ErrorAction SilentlyContinue
+    LOG: "Ran Meridian installer silently"
+
+  STEP 4: Install Meridian root CA into Windows certificate store [windows]
+    PRIVILEGE: admin
+    ACTION: Import-Certificate -FilePath "{{TEMPDIR}}\meridian-root-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+    VERIFY: Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*Meridian*" }
+    RECOVER: Run certlm.msc → Trusted Root CAs → Import and manually import {{TEMPDIR}}\meridian-root-ca.crt
+    ROLLBACK_ACTION: Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*Meridian*" } | Remove-Item -ErrorAction SilentlyContinue
+    LOG: "Installed Meridian root CA into Windows certificate store"
+
+  STEP 5: Write Meridian configuration file [windows]
+    PRIVILEGE: admin
+    ACTION:
+      ```
+      $config = @{
+        server   = "{{MERIDIAN_SERVER}}"
+        port     = {{MERIDIAN_PORT}}
+        proxy    = "{{PROXY_URL}}"
+        cacert   = "{{PROXY_CACERT}}"
+        log_dir  = "C:\ProgramData\Meridian\Logs"
+        log_level = "info"
+      } | ConvertTo-Json
+      New-Item -ItemType Directory -Force "{{INSTALL_DIR}}\config" | Out-Null
+      Set-Content "{{INSTALL_DIR}}\config\meridian.json" $config -Encoding UTF8
+      icacls "{{INSTALL_DIR}}\config\meridian.json" /inheritance:r /grant "SYSTEM:(R)" /grant "Administrators:(F)" | Out-Null
+      ```
+    VERIFY: Test-Path "{{INSTALL_DIR}}\config\meridian.json"
+    RECOVER: Manually create config directory and write JSON with server/port fields
+    ROLLBACK_ACTION: Remove-Item "{{INSTALL_DIR}}\config\meridian.json" -ErrorAction SilentlyContinue
+    LOG: "Wrote Meridian configuration file with permissions 640"
+
+  STEP 6: Register and start Meridian Windows service [windows]
+    PRIVILEGE: admin
+    ACTION:
+      ```
+      $svcArgs = @{
+        Name        = "MeridianAgent"
+        BinaryPathName = "`"{{INSTALL_DIR}}\meridian-svc.exe`""
+        DisplayName = "Meridian Enterprise Agent"
+        StartupType = "Automatic"
+        Description = "Meridian ERP desktop agent — managed deployment"
+      }
+      if ("{{SERVICE_ACCOUNT}}" -ne "" -and "{{SERVICE_ACCOUNT}}" -ne "(blank = LocalSystem)") {
+        $svcArgs.Credential = Get-Credential -UserName "{{SERVICE_ACCOUNT}}" -Message "Service account password"
+      }
+      New-Service @svcArgs
+      Start-Service MeridianAgent
+      ```
+    VERIFY: (Get-Service MeridianAgent).Status -eq "Running"
+    RECOVER: Check Windows Event Log → System for service control manager errors. Verify binary path exists.
+    ROLLBACK_ACTION: Stop-Service MeridianAgent -Force -ErrorAction SilentlyContinue; sc.exe delete MeridianAgent
+    LOG: "Registered and started MeridianAgent Windows service"
+
+  STEP 7: Add Windows Defender firewall rule [windows]
+    PRIVILEGE: admin
+    ACTION: New-NetFirewallRule -DisplayName "Meridian Agent" -Direction Inbound -Program "{{INSTALL_DIR}}\meridian.exe" -Action Allow -Profile Domain,Private
+    VERIFY: Get-NetFirewallRule -DisplayName "Meridian Agent"
+    RECOVER: Manually add firewall exception via Windows Defender Firewall → Allow an app
+    ROLLBACK_ACTION: Remove-NetFirewallRule -DisplayName "Meridian Agent" -ErrorAction SilentlyContinue
+    LOG: "Added Windows Firewall inbound rule for Meridian Agent"
+
+END_TRANSACTION
+
+// ─── Linux (Debian/Ubuntu) ────────────────────────────────────────────────────
+
+STEP 1: Download Meridian installer [linux]
+  PRIVILEGE: user
+  ACTION:
+    IF: offline bundle present AND meridian-client-5.3.2-linux-{{ARCH}}.deb in bundle
+    THEN: USE {{OFFLINE:meridian-client-5.3.2-linux-{{ARCH}}.deb}} AS {{TEMPDIR}}/meridian-client.deb
+    ELSE:
+      DOWNLOAD: https://dist.meridiansoftware.example.com/releases/5.3.2/meridian-client-5.3.2-linux-{{ARCH}}.deb
+      DEST: {{TEMPDIR}}/meridian-client.deb
+      HASH: sha256:REPLACE_WITH_LINUX_DEB_HASH
+      SIGNATURE: GPG, keyid=REPLACE_WITH_MERIDIAN_GPG_KEYID, keyserver=keys.openpgp.org
+  VERIFY: test -f {{TEMPDIR}}/meridian-client.deb && test -s {{TEMPDIR}}/meridian-client.deb
+  RECOVER: Check proxy settings. Verify https://dist.meridiansoftware.example.com is reachable.
+  ROLLBACK_ACTION: rm -f {{TEMPDIR}}/meridian-client.deb
+  LOG: "Downloaded and verified Meridian 5.3.2 Linux .deb"
+
+STEP 2: Download Meridian root CA certificate [linux]
+  PRIVILEGE: user
+  ACTION:
+    IF: offline bundle present AND meridian-root-ca.crt in bundle
+    THEN: USE {{OFFLINE:meridian-root-ca.crt}} AS {{TEMPDIR}}/meridian-root-ca.crt
+    ELSE:
+      DOWNLOAD: https://pki.meridiansoftware.example.com/ca/meridian-root-ca.crt
+      DEST: {{TEMPDIR}}/meridian-root-ca.crt
+      HASH: sha256:REPLACE_WITH_CA_CERT_HASH
+  VERIFY: test -f {{TEMPDIR}}/meridian-root-ca.crt
+  ROLLBACK_ACTION: rm -f {{TEMPDIR}}/meridian-root-ca.crt
+  LOG: "Downloaded Meridian root CA certificate"
+
+TRANSACTION: Install Meridian Core [linux]
+
+  STEP 3: Install Meridian .deb package [linux]
+    PRIVILEGE: admin
+    ACTION: sudo dpkg -i {{TEMPDIR}}/meridian-client.deb && sudo apt-get install -f -y
+    VERIFY: dpkg -l meridian-client | grep -E "^ii.*5\.3\.2"
+    RECOVER: Run `sudo apt-get install -f` to resolve any dependency issues, then retry
+    ROLLBACK_ACTION: sudo dpkg -r meridian-client || true
+    LOG: "Installed Meridian 5.3.2 .deb package"
+
+  STEP 4: Install Meridian root CA into system trust store [linux]
+    PRIVILEGE: admin
+    ACTION:
+      ```
+      sudo cp {{TEMPDIR}}/meridian-root-ca.crt /usr/local/share/ca-certificates/meridian-root-ca.crt
+      sudo chmod 644 /usr/local/share/ca-certificates/meridian-root-ca.crt
+      sudo update-ca-certificates
+      ```
+    VERIFY: ls /usr/local/share/ca-certificates/meridian-root-ca.crt
+    RECOVER: Manually copy cert and run sudo update-ca-certificates
+    ROLLBACK_ACTION: sudo rm -f /usr/local/share/ca-certificates/meridian-root-ca.crt && sudo update-ca-certificates
+    LOG: "Installed Meridian root CA into Linux system trust store"
+
+  STEP 5: Write Meridian configuration file [linux]
+    PRIVILEGE: admin
+    ACTION:
+      ```
+      sudo mkdir -p /etc/meridian
+      sudo tee /etc/meridian/meridian.conf > /dev/null <<EOF
+      [server]
+      host = {{MERIDIAN_SERVER}}
+      port = {{MERIDIAN_PORT}}
+
+      [network]
+      proxy = {{PROXY_URL}}
+      cacert = {{PROXY_CACERT}}
+
+      [logging]
+      dir = /var/log/meridian
+      level = info
+      EOF
+      sudo chmod 640 /etc/meridian/meridian.conf
+      sudo chown root:meridian /etc/meridian/meridian.conf
+      ```
+    VERIFY: test -f /etc/meridian/meridian.conf && stat -c "%a" /etc/meridian/meridian.conf | grep -q "640"
+    RECOVER: Verify the meridian user/group exists (created by .deb package install)
+    ROLLBACK_ACTION: sudo rm -f /etc/meridian/meridian.conf
+    LOG: "Wrote /etc/meridian/meridian.conf with permissions 640"
+
+  STEP 6: Enable and start Meridian systemd service [linux]
+    PRIVILEGE: admin
+    ACTION:
+      ```
+      sudo systemctl daemon-reload
+      sudo systemctl enable meridian-agent
+      sudo systemctl start meridian-agent
+      ```
+    VERIFY: systemctl is-active meridian-agent
+    RECOVER: Check `journalctl -u meridian-agent -n 50` for startup errors
+    ROLLBACK_ACTION: sudo systemctl stop meridian-agent; sudo systemctl disable meridian-agent
+    LOG: "Enabled and started meridian-agent systemd service"
+
+  STEP 7: Configure firewall rule [linux]
+    PRIVILEGE: admin
+    IF: ufw status | grep -q "Status: active"
+    THEN ACTION: sudo ufw allow out to {{MERIDIAN_SERVER}} port {{MERIDIAN_PORT}} proto tcp comment "Meridian ERP agent"
+    VERIFY: ufw status | grep {{MERIDIAN_SERVER}}
+    RECOVER: If ufw is not active, verify with your security team whether a host-based firewall rule is required
+    ROLLBACK_ACTION: sudo ufw delete allow out to {{MERIDIAN_SERVER}} port {{MERIDIAN_PORT}} proto tcp 2>/dev/null || true
+    LOG: "Added UFW outbound rule for Meridian ERP server"
+
+END_TRANSACTION
+
+STEP 8: Register client with Meridian server (all platforms)
+  PRIVILEGE: user
+  ACTION [windows]: "{{INSTALL_DIR}}\meridian.exe" register --server {{MERIDIAN_SERVER}} --port {{MERIDIAN_PORT}} --token {{SECRET:meridian_reg_token}}
+  ACTION [linux]: /opt/meridian/client/bin/meridian register --server {{MERIDIAN_SERVER}} --port {{MERIDIAN_PORT}} --token {{SECRET:meridian_reg_token}}
+  // Registration token is a one-time secret — never logged
+  VERIFY [windows]: "{{INSTALL_DIR}}\meridian.exe" status | findstr "registered"
+  VERIFY [linux]: /opt/meridian/client/bin/meridian status | grep "registered"
+  RECOVER: Verify the Meridian server is reachable: Test-NetConnection {{MERIDIAN_SERVER}} -Port {{MERIDIAN_PORT}} [windows] / nc -zv {{MERIDIAN_SERVER}} {{MERIDIAN_PORT}} [linux]. Check that the registration token is valid and not expired.
+  ROLLBACK_ACTION: (registration is server-side — contact Meridian admin to revoke if needed)
+  LOG: "Client registration request sent to {{MERIDIAN_SERVER}}:{{MERIDIAN_PORT}} — token [REDACTED]"
+
+STEP 9: Clean up downloaded artifacts
+  PRIVILEGE: user
+  ACTION [windows]:
+    ```
+    Remove-Item "{{TEMPDIR}}\meridian-installer.exe" -ErrorAction SilentlyContinue
+    Remove-Item "{{TEMPDIR}}\meridian-root-ca.crt" -ErrorAction SilentlyContinue
+    Remove-Item "{{TEMPDIR}}\vcredist_x64_2022.exe" -ErrorAction SilentlyContinue
+    ```
+  ACTION [linux]:
+    ```
+    rm -f {{TEMPDIR}}/meridian-client.deb
+    rm -f {{TEMPDIR}}/meridian-root-ca.crt
+    ```
+  LOG: "Cleaned up temporary installer artifacts"
+
+## VALIDATE
+
+CHECK: Meridian binary present and correct version
+  ACTION [windows]: (Get-Item "{{INSTALL_DIR}}\meridian.exe").VersionInfo.ProductVersion
+  ACTION [linux]: /opt/meridian/client/bin/meridian --version
+  EXPECT: version string 5.3.2
+  ON_FAIL: ABORT — wrong version or binary missing
+
+CHECK: Meridian service is running
+  ACTION [windows]: (Get-Service MeridianAgent).Status
+  ACTION [linux]: systemctl is-active meridian-agent
+  EXPECT [windows]: Running
+  EXPECT [linux]: active
+  ON_FAIL: WARN — service not started; check event log / journalctl before production use
+
+CHECK: Configuration file permissions
+  ACTION [linux]: stat -c "%a" /etc/meridian/meridian.conf
+  EXPECT: 640
+  ON_FAIL: ABORT — config file has insecure permissions; run: sudo chmod 640 /etc/meridian/meridian.conf
+
+CHECK: Meridian server connectivity
+  ACTION [windows]: Test-NetConnection {{MERIDIAN_SERVER}} -Port {{MERIDIAN_PORT}}
+  ACTION [linux]: nc -zv {{MERIDIAN_SERVER}} {{MERIDIAN_PORT}} 2>&1
+  EXPECT: TCP connection succeeds
+  ON_FAIL: ABORT — cannot reach Meridian server; deployment will not function
+
+CHECK: Client registration status
+  ACTION [windows]: "{{INSTALL_DIR}}\meridian.exe" status
+  ACTION [linux]: /opt/meridian/client/bin/meridian status
+  EXPECT: output contains "registered"
+  ON_FAIL: WARN — client may not be registered; check registration token expiry and server logs
+
+CHECK: Meridian root CA in system trust store [windows]
+  ACTION [windows]: Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*Meridian*" }
+  EXPECT: at least one certificate found
+  ON_FAIL: WARN — CA cert not in trust store; TLS to Meridian server will fail
+
+CHECK: No known CVEs in installed components
+  ACTION: Cross-reference each SBOM_ENTRY CVE_CHECK_URL with current NVD data
+  ON_FAIL: WARN — one or more CVEs found; review before deploying to production
+
+## SBOM
+
+SBOM_FORMAT: SPDX-2.3
+SBOM_NAMESPACE: https://meridiansoftware.example.com/sbom/meridian-client-5.3.2
+
+SBOM_ENTRY: Meridian Enterprise Client
+  TYPE: application
+  VERSION: 5.3.2
+  LICENSE: Commercial
+  SUPPLIER: Meridian Software Inc
+  SOURCE_URL [windows]: https://dist.meridiansoftware.example.com/releases/5.3.2/meridian-client-5.3.2-win64.exe
+  SOURCE_URL [linux]: https://dist.meridiansoftware.example.com/releases/5.3.2/meridian-client-5.3.2-linux-amd64.deb
+  HASH [windows]: sha256:REPLACE_WITH_INSTALLER_HASH
+  HASH [linux]: sha256:REPLACE_WITH_LINUX_DEB_HASH
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=meridian+enterprise+client+5.3.2
+  INSTALLED_PATH [windows]: {{INSTALL_DIR}}\meridian.exe
+  INSTALLED_PATH [linux]: /opt/meridian/client/bin/meridian
+
+SBOM_ENTRY: Visual C++ Redistributable 2022
+  TYPE: runtime-dependency
+  VERSION: 14.38.33130
+  LICENSE: Commercial (Microsoft)
+  SUPPLIER: Microsoft Corporation
+  SOURCE_URL: https://dist.meridiansoftware.example.com/deps/vcredist_x64_2022.exe
+  HASH: sha256:REPLACE_WITH_HASH
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=visual+c%2B%2B+redistributable+2022
+  INSTALLED_PATH [windows]: C:\Windows\System32\vcruntime140.dll
+  PLATFORM: windows
+
+SBOM_ENTRY: OpenSSL
+  TYPE: library
+  VERSION: 3.1.4
+  LICENSE: Apache-2.0
+  SUPPLIER: OpenSSL Project
+  SOURCE_URL: https://www.openssl.org/source/openssl-3.1.4.tar.gz
+  HASH: sha256:REPLACE_WITH_OPENSSL_SOURCE_HASH
+  CVE_CHECK_URL: https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=openssl+3.1.4
+  INSTALLED_PATH [windows]: {{INSTALL_DIR}}\bin\libssl-3-x64.dll
+  INSTALLED_PATH [linux]: /opt/meridian/client/lib/libssl.so.3
+
+SBOM_ENTRY: Meridian Root CA Certificate
+  TYPE: certificate
+  VERSION: 1 (expires 2030-01-01)
+  LICENSE: Proprietary — Meridian Software Inc
+  SUPPLIER: Meridian Software Inc PKI
+  SOURCE_URL: https://pki.meridiansoftware.example.com/ca/meridian-root-ca.crt
+  HASH: sha256:REPLACE_WITH_CA_CERT_HASH
+  CVE_CHECK_URL: n/a
+  INSTALLED_PATH [windows]: Cert:\LocalMachine\Root\(thumbprint)
+  INSTALLED_PATH [linux]: /usr/local/share/ca-certificates/meridian-root-ca.crt
+
+## DEPLOY
+
+// ─── Exit Codes ──────────────────────────────────────────────────────────────
+
+EXIT_CODE: 0    SUCCESS
+EXIT_CODE: 1    FAILURE — see audit log
+EXIT_CODE: 2    MISSING_VAR — required variable not provided (MERIDIAN_SERVER is the most common)
+EXIT_CODE: 3    ALREADY_INSTALLED — detection check passed; install skipped
+EXIT_CODE: 4    SPEC_INTEGRITY_FAIL — spec hash or signature verification failed
+EXIT_CODE: 5    DOWNLOAD_INTEGRITY_FAIL — file hash or signature mismatch
+EXIT_CODE: 6    PRIVILEGE_DENIED — required privilege could not be obtained
+EXIT_CODE: 7    PREREQUISITE_FAIL — domain join check failed or required runtime missing
+EXIT_CODE: 8    TRANSACTION_ROLLBACK — install rolled back cleanly
+EXIT_CODE: 9    VALIDATION_FAIL — post-install VALIDATE ABORT check failed
+EXIT_CODE: 10   OFFLINE_BUNDLE_REQUIRED — online download unavailable and no offline bundle
+EXIT_CODE: 3010 REBOOT_REQUIRED — install succeeded; reboot required
+
+// ─── Detection Method ─────────────────────────────────────────────────────────
+
+DETECTION [windows]:
+  METHOD: registry
+  KEY: HKLM:\SOFTWARE\Meridian\Client
+  VALUE: Version
+  EXPECTED: 5.3.2
+
+DETECTION [linux]:
+  METHOD: command
+  COMMAND: dpkg -l meridian-client 2>/dev/null | grep "^ii.*5\.3\.2"
+
+// ─── Silent Install Command ───────────────────────────────────────────────────
+
+SILENT_INSTALL [windows]:
+  COMMAND: aispec-run.exe meridian-client-5.3.2.aispec --silent --vars "%ProgramData%\AISpec\meridian.vars" --audit-dir "C:\ProgramData\AISpec\Audit" --offline-bundle "%ProgramData%\AISpec\Bundles\meridian-5.3.2"
+  VARS_FILE_EXAMPLE: |
+    AISPEC_VAR_MERIDIAN_SERVER=meridian.corp.example.com
+    AISPEC_VAR_MERIDIAN_PORT=8443
+    AISPEC_VAR_INSTALL_DIR=C:\Program Files\Meridian\Client
+    AISPEC_VAR_DOMAIN_CHECK=no
+
+SILENT_INSTALL [linux]:
+  COMMAND: aispec-run meridian-client-5.3.2.aispec --silent --vars /etc/aispec/meridian.vars --audit-dir /var/log/aispec --offline-bundle /opt/aispec/bundles/meridian-5.3.2
+  VARS_FILE_EXAMPLE: |
+    AISPEC_VAR_MERIDIAN_SERVER=meridian.corp.example.com
+    AISPEC_VAR_MERIDIAN_PORT=8443
+    AISPEC_VAR_INSTALL_DIR=/opt/meridian/client
+
+// ─── Microsoft Intune ────────────────────────────────────────────────────────
+
+INTUNE:
+  APP_TYPE: Win32
+  PACKAGE_COMMAND: IntuneWinAppUtil.exe -c . -s meridian-client-5.3.2.aispec -o . -q
+  // Package the aispec file and aispec-run.exe together as the .intunewin source
+  INSTALL_COMMAND: aispec-run.exe meridian-client-5.3.2.aispec --silent --vars "%ProgramData%\AISpec\meridian.vars"
+  UNINSTALL_COMMAND: aispec-run.exe meridian-client-5.3.2.aispec --section UNINSTALL --silent
+  DETECTION_RULE_TYPE: Registry
+  DETECTION_RULE_KEY: HKEY_LOCAL_MACHINE\SOFTWARE\Meridian\Client
+  DETECTION_RULE_VALUE: Version
+  DETECTION_RULE_VALUE_DATA: 5.3.2
+  DETECTION_RULE_COMPARISON: String, equals
+  RETURN_CODE_SUCCESS: 0
+  RETURN_CODE_SOFT_REBOOT: 3010
+  RETURN_CODE_FAILURE: 1
+  REQUIREMENT_RULE_OS: Windows 10 21H2 or later, x64
+  REQUIREMENT_RULE_DISK: 500 MB free
+  DEPENDENCY: Visual C++ Redistributable 2022 (install via separate Intune app if not handled by PREREQUISITES)
+
+// ─── Jamf Pro ────────────────────────────────────────────────────────────────
+
+JAMF:
+  POLICY_TRIGGER: meridian-client-install
+  SCOPE: Smart Group "Meridian Client Not Installed"
+  SCRIPT_PRIORITY: before
+  INSTALL_COMMAND: /usr/local/bin/aispec-run /Library/AISpec/meridian-client-5.3.2.aispec --silent --vars /etc/aispec/meridian.vars
+  EXTENSION_ATTRIBUTE_NAME: Meridian Client Version
+  EXTENSION_ATTRIBUTE_SCRIPT: |
+    #!/bin/bash
+    version=$(/opt/meridian/client/bin/meridian --version 2>/dev/null | grep -oE "[0-9]+\.[0-9]+\.[0-9]+")
+    if [ -n "$version" ]; then
+      echo "<result>${version}</result>"
+    else
+      echo "<result>Not Installed</result>"
+    fi
+  SMART_GROUP_CRITERIA: Extension Attribute "Meridian Client Version" is not "5.3.2"
+  SELF_SERVICE: false
+
+// ─── Ansible ─────────────────────────────────────────────────────────────────
+
+ANSIBLE:
+  MIN_VERSION: 2.14
+  TASKS: |
+    - name: Copy Meridian AISpec to target
+      copy:
+        src: meridian-client-5.3.2.aispec
+        dest: /etc/aispec/meridian-client-5.3.2.aispec
+        mode: '0644'
+
+    - name: Copy Meridian vars file to target
+      template:
+        src: meridian.vars.j2
+        dest: /etc/aispec/meridian.vars
+        mode: '0600'
+        owner: root
+        group: root
+
+    - name: Install Meridian via AISpec
+      command: aispec-run /etc/aispec/meridian-client-5.3.2.aispec --silent --vars /etc/aispec/meridian.vars --audit-dir /var/log/aispec
+      args:
+        creates: /opt/meridian/client/bin/meridian
+      become: true
+      register: meridian_install
+
+    - name: Verify Meridian installation
+      command: /opt/meridian/client/bin/meridian --version
+      changed_when: false
+  VARS_TEMPLATE_J2: |
+    AISPEC_VAR_MERIDIAN_SERVER={{ meridian_server }}
+    AISPEC_VAR_MERIDIAN_PORT={{ meridian_port | default('8443') }}
+    AISPEC_VAR_INSTALL_DIR=/opt/meridian/client
+
+// ─── SCCM / ConfigMgr ────────────────────────────────────────────────────────
+
+SCCM:
+  APPLICATION_TYPE: Script Installer
+  INSTALL_PROGRAM: aispec-run.exe meridian-client-5.3.2.aispec --silent --vars meridian.vars
+  UNINSTALL_PROGRAM: aispec-run.exe meridian-client-5.3.2.aispec --section UNINSTALL --silent
+  DETECTION_METHOD: Registry value HKLM\SOFTWARE\Meridian\Client\Version equals 5.3.2
+  MAX_ALLOWED_RUN_TIME: 60
+  ESTIMATED_INSTALL_TIME: 10
+  INSTALLATION_BEHAVIOR: Install for system
+  LOGON_REQUIREMENT: Whether or not a user is logged on
+  RUN_MODE: Run with administrative rights
+
+// ─── Proxy Configuration ─────────────────────────────────────────────────────
+
+PROXY_SUPPORT: true
+PROXY_VARIABLE: {{ENV:HTTPS_PROXY}}
+PROXY_CACERT_VARIABLE: {{ENV:AISPEC_PROXY_CACERT}}
+// AI MUST honor: HTTPS_PROXY, HTTP_PROXY, NO_PROXY, AISPEC_PROXY_CACERT
+
+## ROLLBACK
+
+// Full rollback procedure — executed if TRANSACTION fails or operator initiates manual rollback
+// Individual ROLLBACK_ACTIONs on each STEP are executed automatically by the TRANSACTION machinery.
+// This section provides the belt-and-suspenders manual procedure.
+
+STEP R1: Ensure service is stopped [windows]
+  PRIVILEGE: admin
+  ACTION: Stop-Service MeridianAgent -Force -ErrorAction SilentlyContinue; Start-Sleep 2
+  LOG: "Rollback: stopped MeridianAgent service"
+
+STEP R1: Ensure service is stopped [linux]
+  PRIVILEGE: admin
+  ACTION: sudo systemctl stop meridian-agent 2>/dev/null; sudo systemctl disable meridian-agent 2>/dev/null
+  LOG: "Rollback: stopped and disabled meridian-agent service"
+
+STEP R2: Run uninstaller if available [windows]
+  PRIVILEGE: admin
+  IF: Test-Path "{{INSTALL_DIR}}\uninstall.exe"
+  THEN ACTION: Start-Process "{{INSTALL_DIR}}\uninstall.exe" -ArgumentList "/S" -Wait
+  LOG: "Rollback: ran Meridian uninstaller"
+
+STEP R2: Remove .deb package [linux]
+  PRIVILEGE: admin
+  ACTION: sudo dpkg -r meridian-client 2>/dev/null || true
+  LOG: "Rollback: removed meridian-client .deb package"
+
+STEP R3: Remove install directory [windows]
+  PRIVILEGE: admin
+  ACTION: Remove-Item -Recurse -Force "{{INSTALL_DIR}}" -ErrorAction SilentlyContinue
+
+STEP R3: Remove install directory [linux]
+  PRIVILEGE: admin
+  ACTION: sudo rm -rf /opt/meridian 2>/dev/null || true
+
+STEP R4: Remove registry keys [windows]
+  PRIVILEGE: admin
+  ACTION: Remove-Item -Path "HKLM:\SOFTWARE\Meridian" -Recurse -ErrorAction SilentlyContinue
+
+STEP R5: Remove Meridian CA from trust store [windows]
+  PRIVILEGE: admin
+  ACTION: Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*Meridian*" } | Remove-Item -ErrorAction SilentlyContinue
+
+STEP R5: Remove Meridian CA from trust store [linux]
+  PRIVILEGE: admin
+  ACTION: sudo rm -f /usr/local/share/ca-certificates/meridian-root-ca.crt && sudo update-ca-certificates
+
+STEP R6: Remove configuration files [linux]
+  PRIVILEGE: admin
+  ACTION: sudo rm -rf /etc/meridian 2>/dev/null || true
+
+STEP R7: Remove firewall rules [windows]
+  PRIVILEGE: admin
+  ACTION: Remove-NetFirewallRule -DisplayName "Meridian Agent" -ErrorAction SilentlyContinue
+
+STEP R7: Remove firewall rules [linux]
+  PRIVILEGE: admin
+  ACTION: sudo ufw delete allow out to {{MERIDIAN_SERVER}} port {{MERIDIAN_PORT}} proto tcp 2>/dev/null || true
+
+STEP R8: Clean up downloaded artifacts
+  PRIVILEGE: user
+  ACTION [windows]: Remove-Item "{{TEMPDIR}}\meridian-*" -ErrorAction SilentlyContinue
+  ACTION [linux]: rm -f {{TEMPDIR}}/meridian-* {{TEMPDIR}}/vcredist_x64_2022.exe
+
+## UPDATE
+
+STEP 1: Check current version
+  ACTION [windows]: (Get-Item "{{INSTALL_DIR}}\meridian.exe").VersionInfo.ProductVersion
+  ACTION [linux]: /opt/meridian/client/bin/meridian --version
+  LOG: "Pre-update version check"
+
+STEP 2: Stop service before update
+  PRIVILEGE: admin
+  ACTION [windows]: Stop-Service MeridianAgent
+  ACTION [linux]: sudo systemctl stop meridian-agent
+
+STEP 3: Download and verify update installer
+  // Same DOWNLOAD/HASH/SIGNATURE pattern as INSTALL Step 1
+  // Spec maintainer must update hash for each release
+  PRIVILEGE: user
+  ACTION [windows]:
+    DOWNLOAD: https://dist.meridiansoftware.example.com/releases/latest/meridian-client-latest-win64.exe
+    DEST: {{TEMPDIR}}\meridian-update.exe
+    HASH: sha256:REPLACE_WITH_CURRENT_UPDATE_HASH
+    SIGNATURE: Authenticode, subject="Meridian Software Inc"
+
+STEP 4: Apply update silently
+  PRIVILEGE: admin
+  TRANSACTION: Apply Meridian Update
+    ACTION [windows]: Start-Process "{{TEMPDIR}}\meridian-update.exe" -ArgumentList "/S /D=`"{{INSTALL_DIR}}`"" -Wait
+    VERIFY [windows]: (Get-Item "{{INSTALL_DIR}}\meridian.exe").VersionInfo.ProductVersion
+    ROLLBACK_ACTION [windows]: (use ROLLBACK section to restore from backup)
+  END_TRANSACTION
+
+STEP 5: Restart service after update
+  PRIVILEGE: admin
+  ACTION [windows]: Start-Service MeridianAgent
+  ACTION [linux]: sudo systemctl start meridian-agent
+  VERIFY [windows]: (Get-Service MeridianAgent).Status -eq "Running"
+  VERIFY [linux]: systemctl is-active meridian-agent
+
+## UNINSTALL
+
+STEP 1: Stop service
+  PRIVILEGE: admin
+  ACTION [windows]: Stop-Service MeridianAgent -Force -ErrorAction SilentlyContinue
+  ACTION [linux]: sudo systemctl stop meridian-agent; sudo systemctl disable meridian-agent
+
+STEP 2: Run uninstaller [windows]
+  PRIVILEGE: admin
+  ACTION: Start-Process "{{INSTALL_DIR}}\uninstall.exe" -ArgumentList "/S" -Wait
+  VERIFY: -not (Test-Path "{{INSTALL_DIR}}\meridian.exe")
+
+STEP 2: Remove package [linux]
+  PRIVILEGE: admin
+  ACTION: sudo dpkg -r meridian-client && sudo apt-get autoremove -y
+
+STEP 3: Remove configuration and data
+  PRIVILEGE: admin
+  // In interactive mode: confirm with user before removing data
+  ACTION [windows]: Remove-Item -Recurse -Force "$env:APPDATA\Meridian" -ErrorAction SilentlyContinue
+  ACTION [linux]: sudo rm -rf /etc/meridian /var/lib/meridian /var/log/meridian
+
+STEP 4: Remove CA certificate from trust store
+  PRIVILEGE: admin
+  ACTION [windows]: Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*Meridian*" } | Remove-Item -ErrorAction SilentlyContinue
+  ACTION [linux]: sudo rm -f /usr/local/share/ca-certificates/meridian-root-ca.crt && sudo update-ca-certificates
+
+STEP 5: Remove firewall rules
+  PRIVILEGE: admin
+  ACTION [windows]: Remove-NetFirewallRule -DisplayName "Meridian Agent" -ErrorAction SilentlyContinue
+  ACTION [linux]: sudo ufw delete allow out to {{MERIDIAN_SERVER}} port {{MERIDIAN_PORT}} proto tcp 2>/dev/null || true
+
+## TROUBLESHOOT
+
+PROBLEM: Exit code 4 — spec integrity verification failed
+  CAUSE: Spec file has been modified since signing, or signature file is absent
+  CHECK: Is the .aispec.sig file present in the same directory as the .aispec?
+    NO →
+      CAUSE: Signature file missing
+      FIX: Download meridian-client-5.3.2.aispec.sig from the publisher alongside the spec file
+    YES →
+      CAUSE: Spec file has been tampered with or the wrong .sig was used
+      FIX: Re-download both .aispec and .aispec.sig from the authoritative source
+      FIX: Verify GPG key fingerprint matches SPEC_SIGNING_KEY in ## SECURITY
+
+PROBLEM: Exit code 7 — domain join check failed
+  CAUSE: Machine is not joined to Active Directory domain
+  CHECK: Is this a domain-joined machine?
+    YES →
+      CHECK: Is the domain query failing due to network issues?
+        YES → Check VPN / network connectivity to domain controller
+        NO → Run: (Get-WmiObject Win32_ComputerSystem).PartOfDomain — if False, contact IT
+    NO →
+      FIX: Set DOMAIN_CHECK=yes in .aispec.vars to bypass for non-domain deployments (lab use only)
+
+PROBLEM: Exit code 5 — download hash mismatch
+  CAUSE: Downloaded file does not match declared SHA-256
+  CHECK: Is a TLS-inspecting proxy in use?
+    YES →
+      FIX: Set HTTPS_PROXY and AISPEC_PROXY_CACERT environment variables
+      FIX: Add proxy CA cert path to AISPEC_PROXY_CACERT
+    NO →
+      CAUSE: Spec may have outdated hash for this installer build
+      FIX: Contact Meridian support for an updated spec with current hash values
+      FIX: Or use OFFLINE_BUNDLE to bypass download entirely
+
+PROBLEM: Client fails to register (Step 8)
+  CHECK: Is {{MERIDIAN_SERVER}} reachable on port {{MERIDIAN_PORT}}?
+    NO →
+      CAUSE: Network or firewall blocking connection
+      FIX [windows]: Test-NetConnection {{MERIDIAN_SERVER}} -Port {{MERIDIAN_PORT}}
+      FIX [linux]: nc -zv {{MERIDIAN_SERVER}} {{MERIDIAN_PORT}}
+      FIX: Confirm firewall rule was added in INSTALL Step 7
+    YES →
+      CHECK: Is the registration token expired or invalid?
+        YES →
+          CAUSE: One-time registration tokens expire after 24 hours
+          FIX: Contact Meridian administrator for a new registration token
+        NO →
+          CAUSE: TLS handshake failure — Meridian CA cert may not be in trust store
+          FIX: Verify VALIDATE check "Meridian root CA in system trust store" passes
+          FIX: If VALIDATE shows CA missing, re-run INSTALL Steps 2 and 4 manually
+
+PROBLEM: Service fails to start (MeridianAgent / meridian-agent)
+  CHECK [windows]: Windows Event Log → System for Event ID 7000 or 7009
+    YES → CAUSE: Service executable path incorrect or permissions issue
+    NO → CAUSE: Application-level error; check Event Log → Application for Meridian entries
+  CHECK [linux]: journalctl -u meridian-agent -n 50
+    CAUSE: See log output for specific error
+    FIX: Common causes — missing libssl, config file permissions, server unreachable
+
+## EXTEND
+
+FEATURE: Add custom authentication provider
+  FILE [windows]: {{INSTALL_DIR}}\config\meridian.json
+  FILE [linux]: /etc/meridian/meridian.conf
+  STEP 1: Add auth_provider key pointing to your SAML/OIDC endpoint
+  STEP 2: Add auth_client_id and auth_client_secret (use {{SECRET:}} in spec)
+  REBUILD: No rebuild required — service restart applies new config
+
+FEATURE: Configure Meridian for high availability (multiple servers)
+  FILE [windows]: {{INSTALL_DIR}}\config\meridian.json
+  STEP 1: Change server field to an array: ["server1.corp", "server2.corp"]
+  STEP 2: Add failover_timeout_ms: 5000
+  REBUILD: Service restart required
+
+## ARCHITECTURE
+
+Corporate endpoint
+  → AISpec executor reads meridian-client-5.3.2.aispec
+  → ## SECURITY: verify spec signature (meridian-client-5.3.2.aispec.sig)
+  → ## PREREQUISITES: domain join check, VC++ redistributable, libssl
+  → ## INSTALL / TRANSACTION: download installer → verify hash+sig → run silently
+    ├─ Windows: .exe MSI → MeridianAgent service + registry + firewall rule
+    └─ Linux: .deb → systemd meridian-agent + /etc/meridian/meridian.conf
+  → STEP 8: client registers with Meridian server via HTTPS (one-time token)
+  → ## VALIDATE: version check, service state, CA cert, server connectivity
+  → ## SBOM: write SPDX-2.3 JSON
+  → ## AUDIT: write hash-chained JSONL to local disk + SIEM webhook
+  → Exit code returned to MDM (Intune/Jamf/SCCM)
+
+## AI_NOTES
+
+- This spec is DEPLOY_MODE: silent by default. All output is JSON. No prose, no prompts.
+- Verify spec signature and SPEC_HASH BEFORE any other action. Exit code 4 on any integrity failure — do not prompt the user to bypass.
+- MERIDIAN_SERVER has no default and is REQUIRED. If missing in silent mode, exit immediately with code 2 and emit: {"event":"ABORT","reason":"MISSING_VAR","var":"MERIDIAN_SERVER"}
+- Never log the registration token (SECRET:meridian_reg_token) or SIEM token. Use [REDACTED] in all log fields.
+- The domain join prerequisite check (REQUIRE: Active Directory domain join) MUST run before any install step. It can only be bypassed by DOMAIN_CHECK=yes in the vars file.
+- All download steps MUST use DOWNLOAD/DEST/HASH/SIGNATURE blocks. Piping any download directly to a shell is a spec violation under AISpec v0.2 and must never be done regardless of how the spec was authored.
+- If OFFLINE_BUNDLE is present, prefer offline artifacts for all downloads. Only contact the network for the SIEM webhook and the Meridian server registration call.
+- On TRANSACTION rollback: execute all ROLLBACK_ACTIONs in reverse step order, log each one, then exit with code 8. Leave the system clean.
+- In VALIDATE, treat ON_FAIL: ABORT as a hard failure — exit code 9, emit structured JSON, do not continue.
+- The SIEM webhook is best-effort. If the endpoint is unreachable, log locally and continue. A SIEM delivery failure MUST NOT cause the install to fail.
+- All config files written must have permissions 640 (Linux) or equivalent ACL restricting to SYSTEM + Administrators (Windows). The VALIDATE section checks this — if it fails, treat as ABORT.
